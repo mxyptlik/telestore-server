@@ -66,6 +66,51 @@ class UploadAndDownloadTests(TestCase):
 						self.assertEqual(response.json()['max_file_bytes'], 2)
 		stage.assert_not_called()
 
+	@patch('files.views.create_upload_job')
+	def test_upload_limit_advertised_to_browser_matches_worker_capacity(self, stage):
+		self.client.force_login(self.user)
+		with self.settings(UPLOAD_MAX_FILE_BYTES=10, UPLOAD_USER_ACTIVE_BYTES=9,
+		                   UPLOAD_GLOBAL_ACTIVE_BYTES=8, UPLOAD_SCRATCH_MAX_BYTES=7):
+			for backend, limit in (('filesystem', 8), ('s3', 7)):
+				with self.subTest(backend=backend), self.settings(UPLOAD_STAGING_BACKEND=backend):
+					self.assertEqual(self.client.get('/auth/session/').json()['upload_max_file_bytes'], limit)
+					response = self.client.post('/files/upload/', {
+						'file': SimpleUploadedFile('x.bin', b'a' * (limit + 1))
+					}, **self._headers())
+					self.assertEqual(response.status_code, 400)
+					self.assertEqual(response.json()['max_file_bytes'], limit)
+		stage.assert_not_called()
+
+	@patch('files.views.publish_outbox_entry', return_value=None)
+	def test_lowering_capacity_keeps_idempotent_replay_of_accepted_upload(self, publish):
+		headers = {**self._headers(), 'HTTP_IDEMPOTENCY_KEY': '1ed5eede-ca30-492e-8f91-577d8b0fb2bd'}
+
+		def send(data):
+			return self.client.post('/files/upload/', {'file': SimpleUploadedFile('x.bin', data)}, **headers)
+
+		accepted = send(b'abc')
+		self.assertEqual(accepted.status_code, 202)
+		with self.settings(UPLOAD_GLOBAL_ACTIVE_BYTES=2):
+			replayed = send(b'abc')
+			self.assertEqual(replayed.status_code, 202)
+			self.assertEqual(replayed.json()['task_id'], accepted.json()['task_id'])
+			self.assertEqual(send(b'xyz').status_code, 409)
+		publish.assert_called_once()
+
+	@override_settings(UPLOAD_STAGING_MAX_BYTES=3, UPLOAD_GLOBAL_PENDING_LIMIT=2)
+	@patch('files.views.publish_outbox_entry', return_value=None)
+	def test_full_durable_staging_rejects_new_job_without_dispatching(self, publish):
+		from core.models import StagedObject, UploadJob
+
+		for expected in (202, 507):
+			response = self.client.post('/files/upload/', {
+				'file': SimpleUploadedFile('x.bin', b'ab')
+			}, **self._headers())
+			self.assertEqual(response.status_code, expected)
+		self.assertEqual(UploadJob.objects.count(), 1)
+		self.assertEqual(StagedObject.objects.count(), 1)
+		publish.assert_called_once()
+
 	@patch('files.views.dispatch_upload_job')
 	def test_idempotency_key_stages_once_and_rejects_different_content(self, dispatch):
 		from unittest.mock import Mock

@@ -51,12 +51,12 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 
 | Setting | Default | What it controls | Change it when |
 | --- | ---: | --- | --- |
-| `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Maximum file size accepted by new uploads. The browser reads it from the session response. | Raise only after checking the configured Telegram transports. The client ceiling is 2 GiB. |
+| `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Upper bound for new files. The effective limit also considers both active byte budgets and the per-file scratch limit for S3. The browser reads the effective limit from the session response. | Raise only after checking the configured Telegram transports. The client ceiling is 2 GiB. |
 | `UPLOAD_STAGING_BACKEND` | `filesystem` | Durable upload handoff backend: `filesystem` or `s3`. | Use `s3` before web and workers run on separate machines. |
 | `UPLOAD_STAGING_DIR` | `upload_staging` | Local authoritative staging directory. | Move it to a durable mounted disk. |
 | `UPLOAD_SCRATCH_DIR` | `upload_scratch` | Temporary worker-local copy when an object-store source needs a path. | Put it on a writable local disk. |
-| `UPLOAD_STAGING_MAX_BYTES` | configured in `.env.example` | Maximum accepted staged bytes. | Set below usable disk/object-storage capacity. |
-| `UPLOAD_SCRATCH_MAX_BYTES` | configured in `.env.example` | Maximum temporary materialized bytes per worker. | Set below local disk capacity. |
+| `UPLOAD_STAGING_MAX_BYTES` | configured in `.env.example` | Maximum retained bytes in accepted staging records across the deployment. | Leave disk headroom for incoming requests and partial browser receipts, which are outside this count. |
+| `UPLOAD_SCRATCH_MAX_BYTES` | configured in `.env.example` | Maximum size of one temporary materialized S3 upload. | Leave disk headroom for all workers' concurrent copies. |
 | `UPLOAD_DISK_MIN_FREE_BYTES` | configured in `.env.example` | Free-disk floor below which receipt/materialization is rejected. | Reserve space for OS logs and recovery. |
 | `UPLOAD_DIRECT_ENABLED` | `False` | Enables explicit API `?direct=true` small-file relay. | Enable only for measured small uploads; it has no durable retry bytes. |
 | `UPLOAD_DIRECT_MAX_BYTES` | 5 MiB | Ceiling for explicit direct mode. | Keep modest so web requests do not become long transfers. |
@@ -75,7 +75,7 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 | `UPLOAD_USER_ACTIVE_BYTES` | 4 GiB | Total sizes of a user's active jobs. | Use to stop a few huge jobs monopolizing work. |
 | `UPLOAD_GLOBAL_ACTIVE_BYTES` | 8 GiB | Total sizes of all active jobs. | Size for available disk/network, not RAM. |
 | `UPLOAD_USER_PENDING_LIMIT` | 100 | Queued jobs allowed per user. | Lower for abuse resistance. |
-| `UPLOAD_GLOBAL_PENDING_LIMIT` | 10,000 | Queued jobs allowed deployment-wide. | Bound database/staging pressure. |
+| `UPLOAD_GLOBAL_PENDING_LIMIT` | 10,000 | Pending jobs allowed at new durable upload acceptance. | Bound database/staging pressure. Existing jobs and retries can drain independently. |
 | `UPLOAD_FAIR_QUANTUM_BYTES` | 16 MiB | Scheduling credit gained per turn. | Tune only with queue-latency evidence. |
 | `UPLOAD_MIN_COST_BYTES` | 1 MiB | Minimum cost charged to a scheduled job. | Avoids tiny uploads receiving free priority. |
 | `UPLOAD_AGING_SECONDS` | 120 | Wait before an eligible job gains age priority. | Lower only when older jobs wait too long. |

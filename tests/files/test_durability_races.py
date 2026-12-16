@@ -7,11 +7,13 @@ from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, connections
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from core.models import ResumableUpload, TelegramChannel, UploadJob, User
+from core.staging import StagingIntegrityError
 from core.tasks import cleanup_expired_resumable_uploads
 from files.views import complete_resumable_upload, create_resumable_upload, create_upload_job, resumable_upload_chunk
 
@@ -65,6 +67,39 @@ class ReceiptBoundaryTests(TestCase):
                     self.assertEqual(create_resumable_upload(request).status_code, expected_status)
             self.assertEqual(ResumableUpload.objects.get().expected_size_bytes, limit)
 
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=1)
+    def test_truncated_receipt_returns_actual_offset_and_can_resume(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'receipt.part'
+            path.write_bytes(b'ab')
+            receipt = receipt_for(self.user, self.channel, path, 4, 4)
+            complete = RequestFactory().post('/')
+            complete.user = self.user
+            result = complete_resumable_upload(complete, receipt.pk)
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(result['Upload-Offset'], '2')
+            self.assertFalse(UploadJob.objects.exists())
+            receipt.refresh_from_db()
+            self.assertEqual(receipt.status, ResumableUpload.STATUS_RECEIVING)
+
+            chunk = RequestFactory().patch('/', b'cd', content_type='application/offset+octet-stream',
+                                           HTTP_UPLOAD_OFFSET='2')
+            chunk.user = self.user
+            self.assertEqual(resumable_upload_chunk(chunk, receipt.pk).status_code, 200)
+            with patch('files.views.publish_outbox_entry', return_value=None):
+                self.assertEqual(complete_resumable_upload(complete, receipt.pk).status_code, 202)
+            self.assertEqual(UploadJob.objects.get().size_bytes, 4)
+
+    def test_staging_discards_bytes_when_source_length_changes(self):
+        with TemporaryDirectory() as directory, override_settings(UPLOAD_STAGING_DIR=directory):
+            source = SimpleUploadedFile('short.bin', b'abc')
+            source.size = 4
+            with self.assertRaises(StagingIntegrityError):
+                create_upload_job(uploaded_file=source, user=self.user, api_key=None,
+                                  channel=self.channel, mime_type='application/octet-stream')
+            self.assertFalse(UploadJob.objects.exists())
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_finalization_ack_survives_unlink_failure_and_cleaner_keeps_job(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'receipt.part'
@@ -106,6 +141,28 @@ class ReceiptRaceTests(TransactionTestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(participant, index) for index in range(2)]
             return [future.result(timeout=20) for future in futures]
+
+    @override_settings(UPLOAD_GLOBAL_PENDING_LIMIT=1)
+    def test_parallel_admission_cannot_overfill_pending_queue(self):
+        from files.views import UploadAdmissionRejected
+
+        owners = (self.user, User.objects.create_user(username='parallel-admission-owner'))
+
+        def admit(index):
+            source = SimpleUploadedFile(f'receipt-{index}.bin', b'ab')
+            try:
+                create_upload_job(uploaded_file=source, user=owners[index], api_key=None,
+                                  channel=self.channel, mime_type='application/octet-stream')
+            except UploadAdmissionRejected as exc:
+                return exc.status
+            return 202
+
+        with TemporaryDirectory() as directory, override_settings(UPLOAD_STAGING_DIR=directory):
+            with patch('files.views.publish_outbox_entry', return_value=None) as publish:
+                self.assertCountEqual(self.race(admit), [202, 429])
+                publish.assert_called_once()
+            self.assertEqual(len(list(Path(directory).glob('*.ready'))), 1)
+            self.assertEqual(UploadJob.objects.count(), 1)
 
     @override_settings(UPLOAD_USER_ACTIVE_BYTES=5)
     def test_simultaneous_receipts_cannot_both_reserve_the_same_account_capacity(self):

@@ -17,13 +17,14 @@ from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.db.models import Count, Sum
+from django.db.models.functions import Coalesce
 from django.conf import settings
 from django.core import signing
 from django.core.files import File
 from django.middleware.csrf import CsrfViewMiddleware
-from core.models import StoredFile, User, APIKey, DiningRoomMember, Bot, DiningRoom, UploadJob, ResumableUpload, StagedObject
+from core.models import StoredFile, User, APIKey, DiningRoomMember, Bot, DiningRoom, UploadJob, ResumableUpload, StagedObject, SchedulingAccount
 from core.tasks import dispatch_upload_job, remove_resumable_receipt_bytes
-from core.staging import StagingNotFoundError, StagingError, get_staging_backend
+from core.staging import StagingNotFoundError, StagingError, StagingIntegrityError, get_staging_backend, upload_file_limit
 from core.upload_execution import create_attempt_and_outbox, publish_outbox_entry
 from celery.result import AsyncResult
 from core.telegram_utils import (
@@ -411,6 +412,15 @@ class UploadIdempotencyConflict(ValueError):
     pass
 
 
+class UploadAdmissionRejected(Exception):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+    def response(self):
+        return JsonResponse({'error': str(self), 'status': 'error'}, status=self.status)
+
+
 def _replay_upload_job(job, uploaded_file, api_key, staged_digest=None):
     if job.idempotency_key.startswith('api:'):
         if job.api_key_id != api_key.pk or job.original_filename != uploaded_file.name or job.size_bytes != uploaded_file.size:
@@ -449,7 +459,12 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
     )
 
     try:
+        if staged.size_bytes != uploaded_file.size:
+            raise StagingIntegrityError('Staged bytes differ in length from the upload source')
         with transaction.atomic():
+            SchedulingAccount.objects.select_for_update().get_or_create(
+                account_key='global-upload', defaults={'service_class': SchedulingAccount.SERVICE_INTERACTIVE},
+            )
             upload_job = UploadJob.objects.create(
                 user=user,
                 api_key=api_key,
@@ -463,6 +478,13 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
                 task_id=str(uuid.uuid4()),
                 idempotency_key=idempotency_key,
             )
+            if UploadJob.objects.filter(status=UploadJob.STATUS_PENDING).count() > settings.UPLOAD_GLOBAL_PENDING_LIMIT:
+                raise UploadAdmissionRejected('The upload queue is temporarily full. Try again later.', 429)
+            retained_bytes = StagedObject.objects.exclude(state=StagedObject.STATE_DELETED).aggregate(
+                size=Sum(Coalesce('actual_size_bytes', 'expected_size_bytes'), default=0),
+            )['size']
+            if retained_bytes + staged.size_bytes > settings.UPLOAD_STAGING_MAX_BYTES:
+                raise UploadAdmissionRejected('Durable upload staging is temporarily full. Try again later.', 507)
             staged_record = StagedObject.objects.create(
                 upload_job=upload_job,
                 backend_kind=backend_kind,
@@ -534,7 +556,7 @@ def upload_size_rejection(file_size):
             'code': 'file_empty',
             'error': 'Choose a file with at least one byte.',
         }, status=400)
-    limit = settings.UPLOAD_MAX_FILE_BYTES
+    limit = upload_file_limit()
     if file_size <= limit:
         return None
     return JsonResponse({
@@ -691,10 +713,23 @@ def upload_file_view(request):
         }, status=400)
     
     uploaded_file = request.FILES['file']
-    
     file_size = uploaded_file.size
+    idempotency_key = ''
+    if 'Idempotency-Key' in request.headers:
+        try:
+            idempotency_key = f"api:{uuid.UUID(request.headers['Idempotency-Key'])}"
+        except ValueError:
+            return JsonResponse({'error': 'Idempotency-Key must be a UUID.'}, status=400)
+
     rejection = upload_size_rejection(file_size)
     if rejection is not None:
+        if idempotency_key:
+            existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
+            if existing:
+                try:
+                    return pending_upload_response(*_replay_upload_job(existing, uploaded_file, api_key))
+                except UploadIdempotencyConflict:
+                    return JsonResponse({'error': 'The upload key is already in use for a different request.'}, status=409)
         return rejection
     
     # Get user's dining room and channel
@@ -714,12 +749,6 @@ def upload_file_view(request):
         if not mime_type:
             mime_type = 'application/octet-stream'
         
-        idempotency_key = ''
-        if 'Idempotency-Key' in request.headers:
-            try:
-                idempotency_key = f"api:{uuid.UUID(request.headers['Idempotency-Key'])}"
-            except ValueError:
-                return JsonResponse({'error': 'Idempotency-Key must be a UUID.'}, status=400)
         if idempotency_key or not wants_direct_upload(request, file_size):
             upload_job, task = create_upload_job(
                 uploaded_file=uploaded_file,
@@ -750,6 +779,8 @@ def upload_file_view(request):
         })
     except UploadIdempotencyConflict:
         return JsonResponse({'error': 'The upload key is already in use for a different request.'}, status=409)
+    except UploadAdmissionRejected as exc:
+        return exc.response()
     except ChatNotFoundError as e:
         return JsonResponse({
             "error": str(e),
@@ -881,6 +912,8 @@ def upload_file_session_view(request):
             mime_type=mime_type,
         )
         return pending_upload_response(upload_job, task)
+    except UploadAdmissionRejected as exc:
+        return exc.response()
     except ChatNotFoundError as e:
         return JsonResponse({
             "error": str(e),
@@ -1038,6 +1071,25 @@ def complete_resumable_upload(request, upload_id):
                 return JsonResponse(_resumable_payload(upload), status=202)
             if upload.expires_at <= timezone.now() or upload.received_size_bytes != upload.expected_size_bytes:
                 return JsonResponse({'error': 'Upload is incomplete or expired', 'status': 'error'}, status=409)
+            rejection = upload_size_rejection(upload.expected_size_bytes)
+            if rejection is not None:
+                return rejection
+            try:
+                actual_size = os.path.getsize(upload.receipt_path)
+            except FileNotFoundError:
+                actual_size = 0
+            if actual_size < upload.expected_size_bytes:
+                upload.received_size_bytes = actual_size
+                upload.status = ResumableUpload.STATUS_RECEIVING
+                upload.save(update_fields=['received_size_bytes', 'status', 'updated_at'])
+                response = JsonResponse({
+                    **_resumable_payload(upload),
+                    'error': 'Some staged bytes are missing. Resume from the saved upload position.',
+                }, status=409)
+                response['Upload-Offset'] = str(actual_size)
+                return response
+            if actual_size > upload.expected_size_bytes:
+                return JsonResponse({'error': 'Receipt bytes exceed the declared upload size.'}, status=409)
             upload.status = ResumableUpload.STATUS_FINALIZING
             upload.save(update_fields=['status', 'updated_at'])
         receipt_path = upload.receipt_path
@@ -1066,6 +1118,8 @@ def complete_resumable_upload(request, upload_id):
         return pending_upload_response(upload_job, task)
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    except UploadAdmissionRejected as exc:
+        return exc.response()
     except Exception:
         logger.exception('Unable to finalize resumable upload id=%s', upload_id)
         return JsonResponse({'error': 'Unable to finalize upload; retry finalization.', 'status': 'error'}, status=500)

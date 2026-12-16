@@ -12,6 +12,7 @@ from django.core.validators import validate_email
 from core.models import User, DiningRoom, DiningRoomMember, RoomProvision, TelegramChannel
 from django.db import IntegrityError, transaction
 from core.telegram_utils import create_telegram_channel, add_bots_to_channel
+from core.staging import upload_file_limit
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from .passwords import validate_account_password
@@ -179,7 +180,7 @@ def session_status_view(request):
                 'full_name': request.user.full_name,
                 'is_superuser': request.user.is_superuser,
             },
-            'upload_max_file_bytes': settings.UPLOAD_MAX_FILE_BYTES,
+            'upload_max_file_bytes': upload_file_limit(),
             'preferences': _preferences(request),
             })
     else:

@@ -1,9 +1,8 @@
 """Durable staging backends for uploads.
 
-The filesystem backend is deliberately small: it accepts chunks, writes them
-without loading the complete upload into memory, and exposes only staging keys
-that resolve beneath its configured root.  S3 is represented by an interface
-only until a provider implementation is introduced.
+Both backends accept chunks without loading the complete upload into memory.
+Filesystem keys resolve below the configured root. The S3 backend uses the
+configured bucket and key prefix.
 """
 
 from __future__ import annotations
@@ -21,6 +20,15 @@ from django.conf import settings
 
 
 DEFAULT_CHUNK_SIZE = 1024 * 1024
+
+
+def upload_file_limit() -> int:
+    """Return the largest file that can fit into an idle transfer slot."""
+    limit = min(settings.UPLOAD_MAX_FILE_BYTES, settings.UPLOAD_USER_ACTIVE_BYTES,
+                settings.UPLOAD_GLOBAL_ACTIVE_BYTES, settings.UPLOAD_STAGING_MAX_BYTES)
+    if settings.UPLOAD_STAGING_BACKEND == 's3':
+        limit = min(limit, settings.UPLOAD_SCRATCH_MAX_BYTES)
+    return limit
 
 
 class StagingError(Exception):
