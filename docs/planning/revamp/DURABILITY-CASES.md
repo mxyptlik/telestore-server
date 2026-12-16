@@ -271,6 +271,12 @@ The candidate image ran the published Procfile commands against fresh PostgreSQL
 - PostgreSQL recorded fresh Beat heartbeats from both Procfile worker queues, `celery` and `telegram-session`.
 - The final PostgreSQL regression run passed 397 tests and eight subtests. The SQLite-only check skipped on PostgreSQL and passed in the targeted SQLite run.
 
+## Live acknowledgment recovery
+
+On isolated PostgreSQL with an authorized staging Telegram session, a normal Bot API send stored one synthetic file in a private test channel. The drill discarded the reply before database completion. The worker marked the outcome uncertain and created no file row. Reconciliation found the Telegram document, completed the existing job through the user session, and the downloaded bytes matched SHA-256. The synthetic document was removed and the provider confirmed its absence.
+
+Regression coverage checks that a late reply from a fenced worker cannot publish a second file, that overlapping receipt lookups settle once, and that ambiguous or mismatched receipts leave the job on hold. Older Bot API records with the same channel and message retain their existing public file ID. Staff can run `reconcile_upload_receipt` after the review window to look for conclusive delivery evidence. Automatic lookup batches stop when the Telegram session is unavailable. Workers use an authorized session and release any partial connection before giving up its lock.
+
 ## Public source
 
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.

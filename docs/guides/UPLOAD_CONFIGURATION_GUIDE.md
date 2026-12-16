@@ -121,7 +121,11 @@ These are invariants, not tuning knobs:
 4. Resource ownership tokens and fencing generations reject stale worker updates.
 5. Staging paths, bot tokens and Telethon sessions are never returned to browsers or SDK users.
 
-## 6. Safe tuning procedure
+## 6. Recover a held upload
+
+If an upload is held for staff review, run `python manage.py reconcile_upload_receipt UPLOAD_ID` from the deployment host. This looks for one exact operation marker and checks the document size and recorded channel before completing the existing job. Use `--history-limit` to inspect more of that channel's recent history. The command never sends a file. If Telegram does not provide conclusive evidence, the upload and its staged bytes stay on hold. Scheduled reconciliation gives Telegram a short time budget per pass so an unavailable session does not block the worker queue for the session lock's full timeout.
+
+## 7. Safe tuning procedure
 
 1. Change one setting group in a non-production environment.
 2. Test same-user/same-channel, same-user/different-channel and different-user uploads.

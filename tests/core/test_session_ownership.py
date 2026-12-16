@@ -1,7 +1,7 @@
 import asyncio
 import os
 import tempfile
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -9,6 +9,7 @@ from core.telegram_utils import (
     SessionFileLock,
     TelegramUserSessionOwner,
     TelegramSessionBusyError,
+    TelegramSessionAuthorizationError,
     disconnect_client,
     get_user_client,
 )
@@ -40,12 +41,14 @@ class UserClientOwnershipTests(SimpleTestCase):
         lock.acquire.return_value = lock
         lock_class.return_value = lock
         client = MagicMock()
-        client.start.return_value = None
+        client.connect = AsyncMock()
+        client.is_user_authorized = AsyncMock(return_value=True)
         client.is_connected.return_value = True
         client.disconnect.return_value = None
         telegram_client.return_value = client
 
         acquired_client = self._run(get_user_client())
+        client.start.assert_not_called()
 
         lock.acquire.assert_called_once()
         lock.release.assert_not_called()
@@ -61,11 +64,56 @@ class UserClientOwnershipTests(SimpleTestCase):
         lock = MagicMock()
         lock.acquire.return_value = lock
         lock_class.return_value = lock
-        telegram_client.return_value.start.side_effect = RuntimeError("login failed")
+        telegram_client.return_value.connect = AsyncMock(side_effect=RuntimeError("login failed"))
 
         with self.assertRaisesRegex(RuntimeError, "login failed"):
             self._run(get_user_client())
 
+        lock.release.assert_called_once()
+
+    @patch("core.telegram_utils.SessionFileLock")
+    @patch("core.telegram_utils.TelegramClient")
+    def test_cancelled_start_disconnects_before_releasing_session(self, telegram_client, lock_class):
+        lock = lock_class.return_value
+        lock.acquire.return_value = lock
+        client = telegram_client.return_value
+        client.is_connected.return_value = True
+        cleanup = []
+        client.disconnect.side_effect = lambda: cleanup.append('disconnected')
+        lock.release.side_effect = lambda: cleanup.append('released')
+
+        async def scenario():
+            started = asyncio.Event()
+
+            async def connect():
+                started.set()
+                await asyncio.Future()
+
+            client.connect.side_effect = connect
+            startup = asyncio.create_task(get_user_client())
+            await started.wait()
+            startup.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await startup
+
+        self._run(scenario())
+        self.assertEqual(cleanup, ['disconnected', 'released'])
+
+    @patch("core.telegram_utils.SessionFileLock")
+    @patch("core.telegram_utils.TelegramClient")
+    def test_worker_does_not_prompt_or_send_codes_for_an_unapproved_session(self, telegram_client, lock_class):
+        lock = lock_class.return_value
+        lock.acquire.return_value = lock
+        client = telegram_client.return_value
+        client.connect = AsyncMock()
+        client.is_user_authorized = AsyncMock(return_value=False)
+        client.is_connected.return_value = True
+
+        with self.assertRaises(TelegramSessionAuthorizationError):
+            self._run(get_user_client())
+
+        client.start.assert_not_called()
+        client.disconnect.assert_called_once()
         lock.release.assert_called_once()
 
     def test_owner_permits_configured_parallel_transfers_on_one_client(self):

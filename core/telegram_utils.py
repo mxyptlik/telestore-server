@@ -57,6 +57,10 @@ class TelegramSessionBusyError(TimeoutError):
     """Raised when another process owns the Telegram user session."""
 
 
+class TelegramSessionAuthorizationError(RuntimeError):
+    """Raised when the deployment session needs interactive authorization."""
+
+
 class SessionFileLock:
     """Cross-process exclusive lock for one local Telethon session file."""
 
@@ -147,7 +151,7 @@ _session_dir = os.path.dirname(SESSION_NAME)
 if _session_dir and not os.path.exists(_session_dir):
     os.makedirs(_session_dir, exist_ok=True)
 
-async def get_user_client():
+async def get_user_client(*, interactive=False):
     """Create the sole active client for the shared Telethon session."""
     session_lock = SessionFileLock(
         f"{SESSION_NAME}.owner.lock",
@@ -168,16 +172,28 @@ async def get_user_client():
     max_retries = 3
     try:
         for attempt in range(max_retries):
+            client = None
             try:
                 client: Any = TelegramClient(SESSION_NAME, API_ID, API_HASH)
-                start_result = client.start(phone=USER_PHONE)
-                if inspect.isawaitable(start_result):
-                    await start_result
+                if interactive:
+                    await client.start(phone=USER_PHONE)
+                else:
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        raise TelegramSessionAuthorizationError(
+                            'Authorize the Telegram session interactively on the deployment host first.'
+                        )
                 with _client_session_locks_guard:
                     _client_session_locks[id(client)] = session_lock
                 return client
-            except Exception as e:
-                if "unable to open database file" in str(e).lower() and attempt < max_retries - 1:
+            except BaseException as exc:
+                if client is not None:
+                    try:
+                        await disconnect_client(client)
+                    except Exception:
+                        logger.warning("Telegram client cleanup failed after startup interruption.")
+                if (isinstance(exc, Exception) and "unable to open database file" in str(exc).lower()
+                        and attempt < max_retries - 1):
                     await asyncio.sleep(1)
                     continue
                 raise
@@ -721,26 +737,34 @@ async def find_message_by_operation_token_async(chat_id, operation_token, limit=
     """Find one exact TeleStore correlation marker in a bounded recent history."""
     client: Any = await get_user_client()
     marker = f'TeleStore operation:{operation_token}'
+    receipt = None
     try:
         channel = await client.get_entity(int(chat_id))
         async for message in client.iter_messages(channel, limit=limit):
-            if marker not in (getattr(message, 'message', '') or ''):
+            caption = getattr(message, 'message', '') or ''
+            if caption != marker and not (caption.startswith('Filename: ') and caption.endswith('\n' + marker)):
                 continue
             document = getattr(getattr(message, 'media', None), 'document', None)
             if not document:
                 continue
-            return {'message_id': int(message.id), 'file_id': str(document.id), 'transport': 'user_client_reconciled'}
-        return None
+            if receipt is not None:
+                return None
+            receipt = {
+                'message_id': int(message.id),
+                'file_id': str(document.id),
+                'transport': 'user_client_reconciled',
+                'operation_id': str(operation_token),
+                'size_bytes': document.size,
+            }
+        return receipt
     finally:
         await disconnect_client(client)
 
 
-def find_message_by_operation_token(chat_id, operation_token, limit=100):
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(find_message_by_operation_token_async(chat_id, operation_token, limit))
-    finally:
-        loop.close()
+def find_message_by_operation_token(chat_id, operation_token, limit=100, *, timeout=30):
+    return asyncio.run(asyncio.wait_for(
+        find_message_by_operation_token_async(chat_id, operation_token, limit), timeout=timeout,
+    ))
 
 def download_file_via_user_client(message_id, chat_id):
     """Synchronous wrapper for download_file_via_user_client_async"""

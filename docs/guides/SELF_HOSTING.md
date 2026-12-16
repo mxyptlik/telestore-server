@@ -96,13 +96,13 @@ import asyncio
 from core.telegram_utils import get_user_client, disconnect_client
 
 async def authorize():
-    client = await get_user_client()
+    client = await get_user_client(interactive=True)
     await disconnect_client(client)
 
 asyncio.run(authorize())
 ```
 
-Complete the phone/code and optional Telegram two-step verification in that terminal. This persists the deployment's Telegram session. Do not run two owner processes against that session directory or put session files in a Git repository/image.
+Complete the phone/code and optional Telegram two-step verification in that terminal. This persists the deployment's Telegram session. Background imports, uploads and recovery use an existing authorized session and report when it needs reauthorization. Do not run two owner processes against that session directory or put session files in a Git repository/image.
 
 ## Start each process
 

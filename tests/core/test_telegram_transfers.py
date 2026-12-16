@@ -32,6 +32,38 @@ class TelegramRoomProvisionTests(TestCase):
         self.assertIsInstance(client.await_args.args[0], ExportChatInviteRequest)
 
 
+class TelegramReconciliationTests(TestCase):
+    def test_requires_one_exact_document_and_returns_its_size(self):
+        from core.telegram_utils import find_message_by_operation_token_async
+
+        operation_id = '11111111-2222-3333-4444-555555555555'
+        marker = f'TeleStore operation:{operation_id}'
+        document = SimpleNamespace(id=111, size=123)
+        exact = SimpleNamespace(id=42, message=f'Filename: report.pdf\n{marker}',
+                                media=SimpleNamespace(document=document))
+        unrelated = SimpleNamespace(id=43, message=marker + ' (archived)',
+                                    media=SimpleNamespace(document=document))
+        client = SimpleNamespace(get_entity=AsyncMock(return_value='channel'))
+
+        async def scan(messages):
+            async def iterate(*args, **kwargs):
+                for message in messages:
+                    yield message
+            client.iter_messages = iterate
+            with patch('core.telegram_utils.get_user_client', return_value=client), \
+                 patch('core.telegram_utils.disconnect_client', new_callable=AsyncMock) as disconnect:
+                result = await find_message_by_operation_token_async(-1007, operation_id)
+                disconnect.assert_awaited_once_with(client)
+                return result
+
+        self.assertIsNone(asyncio.run(scan([unrelated])))
+        self.assertEqual(asyncio.run(scan([unrelated, exact])), {
+            'message_id': 42, 'file_id': '111', 'transport': 'user_client_reconciled',
+            'operation_id': operation_id, 'size_bytes': 123,
+        })
+        self.assertIsNone(asyncio.run(scan([exact, SimpleNamespace(id=44, message=marker, media=exact.media)])))
+
+
 class TelegramBotApiUrlTests(TestCase):
     @override_settings(TELEGRAM_BOT_API_BASE_URL='http://127.0.0.1:8081/')
     def test_local_gateway_url_uses_configured_base(self):

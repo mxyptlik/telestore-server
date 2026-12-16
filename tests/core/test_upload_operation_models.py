@@ -1,9 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-
-from django.db import IntegrityError, transaction
-from django.test import TestCase, override_settings
-from django.utils import timezone
+from io import StringIO
+from threading import Barrier
+from unittest import skipUnless
 from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from core.models import (
     Bot,
@@ -13,6 +19,7 @@ from core.models import (
     ResourceSlot,
     SchedulingAccount,
     StagedObject,
+    StoredFile,
     TelegramChannel,
     UploadAttempt,
     UploadEvent,
@@ -309,18 +316,131 @@ class UploadOperationModelTests(TestCase):
     def test_reconciled_provider_receipt_completes_unknown_attempt(self):
         from core.upload_execution import confirm_reconciled_attempt
 
-        attempt = UploadAttempt.objects.create(
-            upload_job=self.job, attempt_number=1, outcome=UploadAttempt.OUTCOME_UNKNOWN,
-        )
-        self.job.current_attempt = attempt
-        self.job.phase = UploadJob.PHASE_RECONCILING
-        self.job.save(update_fields=['current_attempt', 'phase'])
-
-        confirm_reconciled_attempt(attempt.pk, {'file_id': 'recovered-file', 'message_id': 42, 'transport': 'lookup'})
+        attempt, receipt = self._unknown_attempt()
+        confirm_reconciled_attempt(attempt.pk, receipt)
 
         self.job.refresh_from_db()
         self.assertEqual(self.job.phase, UploadJob.PHASE_COMPLETED)
         self.assertEqual(self.job.stored_file.file_id, 'recovered-file')
+        self.assertTrue(self.job.stored_file.is_large_file)
+        self.assertIsNone(self.job.stored_file.bot_id)
+
+    def _unknown_attempt(self):
+        attempt = UploadAttempt.objects.create(
+            upload_job=self.job, attempt_number=1, outcome=UploadAttempt.OUTCOME_UNKNOWN,
+            send_intent_at=timezone.now(), channel=self.channel,
+        )
+        self.job.current_attempt = attempt
+        self.job.phase = UploadJob.PHASE_RECONCILING
+        self.job.save(update_fields=['current_attempt', 'phase'])
+        return attempt, {
+            'file_id': 'recovered-file', 'message_id': 42, 'transport': 'user_client_reconciled',
+            'operation_id': str(attempt.operation_id), 'size_bytes': self.job.size_bytes,
+        }
+
+    def test_recovery_requires_matching_receipt_evidence_and_owner(self):
+        from core.upload_execution import confirm_reconciled_attempt, InvalidUploadTransition
+
+        attempt, receipt = self._unknown_attempt()
+        for wrong_evidence in ({'size_bytes': self.job.size_bytes + 1}, {'operation_id': 'different'}):
+            with self.subTest(wrong_evidence=wrong_evidence), self.assertRaises(InvalidUploadTransition):
+                confirm_reconciled_attempt(attempt.pk, {**receipt, **wrong_evidence})
+        self.assertFalse(StoredFile.objects.exists())
+
+        owner = User.objects.create_user(username='another-owner')
+        file = StoredFile.objects.create(
+            file_id=receipt['file_id'], message_id=receipt['message_id'], channel=self.channel,
+            uploader=owner, original_filename='existing.pdf', size_bytes=self.job.size_bytes,
+        )
+        with self.assertRaisesMessage(InvalidUploadTransition, 'conflicts with an existing record'):
+            confirm_reconciled_attempt(attempt.pk, receipt)
+        self.job.refresh_from_db()
+        self.assertIsNone(self.job.stored_file_id)
+        file.refresh_from_db()
+        self.assertEqual(file.uploader_id, owner.pk)
+
+    @patch('core.management.commands.reconcile_upload_receipt.find_message_by_operation_token')
+    def test_operator_reconciles_a_held_upload_only_when_telegram_proves_delivery(self, lookup):
+        attempt, receipt = self._unknown_attempt()
+        self.job.phase = UploadJob.PHASE_REVIEW_REQUIRED
+        self.job.save(update_fields=['phase'])
+        lookup.return_value = None
+        with self.assertRaisesMessage(CommandError, 'The upload remains on hold.'):
+            call_command('reconcile_upload_receipt', self.job.pk)
+        self.assertFalse(StoredFile.objects.exists())
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.phase, UploadJob.PHASE_REVIEW_REQUIRED)
+
+        lookup.return_value = receipt
+        call_command('reconcile_upload_receipt', self.job.pk, history_limit=200, stdout=StringIO())
+        lookup.assert_called_with(self.channel.chat_id, str(attempt.operation_id), limit=200)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.phase, UploadJob.PHASE_COMPLETED)
+
+    def test_recovery_reuses_existing_bot_record_for_the_same_provider_message(self):
+        from core.upload_execution import confirm_reconciled_attempt
+
+        attempt, receipt = self._unknown_attempt()
+        bot = Bot.objects.create(name='original-bot', username='original-bot', token='original:token')
+        existing_file = StoredFile.objects.create(
+            file_id='existing-bot-id', message_id=receipt['message_id'], channel=self.channel,
+            uploader=self.user, original_filename='report.pdf', size_bytes=self.job.size_bytes, bot=bot,
+        )
+
+        job = confirm_reconciled_attempt(attempt.pk, receipt)
+
+        self.assertEqual(job.stored_file_id, existing_file.pk)
+        self.assertEqual(job.stored_file.bot_id, bot.pk)
+        self.assertEqual(StoredFile.objects.count(), 1)
+
+    @patch('core.telegram_utils.find_message_by_operation_token', side_effect=TimeoutError)
+    def test_automatic_reconciliation_stops_a_batch_when_the_provider_times_out(self, lookup):
+        from core.tasks import reconcile_unknown_upload_outcomes
+
+        self._unknown_attempt()
+        other = UploadJob.objects.create(
+            user=self.user, channel=self.channel, original_filename='other.pdf', size_bytes=10,
+            phase=UploadJob.PHASE_RECONCILING,
+        )
+        other.current_attempt = UploadAttempt.objects.create(
+            upload_job=other, channel=self.channel, attempt_number=1,
+            outcome=UploadAttempt.OUTCOME_UNKNOWN, send_intent_at=timezone.now(),
+        )
+        other.save(update_fields=['current_attempt'])
+
+        self.assertEqual(reconcile_unknown_upload_outcomes(), {'resolved': 0, 'review_required': 0})
+        lookup.assert_called_once()
+        self.assertGreater(lookup.call_args.kwargs['timeout'], 0)
+        self.assertLessEqual(lookup.call_args.kwargs['timeout'], 12)
+        self.assertFalse(StoredFile.objects.exists())
+
+    @patch('core.tasks.start_attempt_heartbeat')
+    @patch('core.tasks.upload_file_with_bot_pool')
+    def test_fenced_worker_cannot_publish_a_second_file_after_late_provider_reply(self, send, heartbeat):
+        from core.tasks import upload_bot_file_task
+        from core.upload_execution import (
+            create_attempt_and_outbox, confirm_reconciled_attempt, release_expired_leases,
+        )
+
+        bot = Bot.objects.create(name='worker-bot', username='worker-bot', token='fixture:token')
+        heartbeat.return_value = None
+        attempt, _ = create_attempt_and_outbox(self.job.pk)
+
+        def receive_late_reply(*args, **kwargs):
+            release_expired_leases(now=timezone.now() + timedelta(hours=1))
+            confirm_reconciled_attempt(attempt.pk, {
+                'file_id': 'provider-document', 'message_id': 42, 'transport': 'user_client_reconciled',
+                'operation_id': str(attempt.operation_id), 'size_bytes': self.job.size_bytes,
+            })
+            return 'bot-document', 42, bot
+
+        send.side_effect = receive_late_reply
+        result = upload_bot_file_task.run(self.job.pk)
+        self.assertEqual(result['status'], 'ignored')
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.phase, UploadJob.PHASE_COMPLETED)
+        self.assertEqual(self.job.stored_file.file_id, 'provider-document')
+        self.assertEqual(list(StoredFile.objects.values_list('file_id', flat=True)), ['provider-document'])
 
     def test_attempt_lease_renewal_extends_active_transfer_ownership(self):
         from core.upload_execution import reserve_session_for_attempt, renew_attempt_leases
@@ -363,3 +483,46 @@ class UploadOperationModelTests(TestCase):
         self.assertFalse(ResourceSlot.objects.filter(state=ResourceSlot.STATE_QUARANTINED).exists())
         with self.assertRaises(StaleUploadState):
             record_send_intent(claim)
+
+
+@skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL row locks')
+class ConcurrentReconciliationTests(TransactionTestCase):
+    def test_two_receipt_lookups_can_complete_one_attempt_only_once(self):
+        from core.upload_execution import confirm_reconciled_attempt, StaleUploadState
+
+        owner = User.objects.create_user(username='concurrent-recovery')
+        channel = TelegramChannel.objects.create(name='recovery-channel', chat_id='-1009001')
+        job = UploadJob.objects.create(
+            user=owner, channel=channel, original_filename='report.pdf', size_bytes=123,
+            phase=UploadJob.PHASE_RECONCILING, status=UploadJob.STATUS_PROCESSING,
+        )
+        attempt = UploadAttempt.objects.create(
+            upload_job=job, channel=channel, attempt_number=1,
+            outcome=UploadAttempt.OUTCOME_UNKNOWN, send_intent_at=timezone.now(),
+        )
+        job.current_attempt = attempt
+        job.save(update_fields=['current_attempt'])
+        receipt = {
+            'file_id': 'same-document', 'message_id': 42, 'transport': 'user_client_reconciled',
+            'operation_id': str(attempt.operation_id), 'size_bytes': job.size_bytes,
+        }
+        start = Barrier(2)
+
+        def settle():
+            try:
+                start.wait(timeout=5)
+                return confirm_reconciled_attempt(attempt.pk, receipt).stored_file_id
+            except StaleUploadState:
+                return None
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.submit(settle), pool.submit(settle)
+            results = [first.result(timeout=15), second.result(timeout=15)]
+
+        job.refresh_from_db()
+        self.assertEqual(job.phase, UploadJob.PHASE_COMPLETED)
+        self.assertCountEqual(results, [None, job.stored_file_id])
+        self.assertEqual(StoredFile.objects.count(), 1)
+        self.assertEqual(job.events.filter(event_code='attempt_confirmed_success').count(), 1)

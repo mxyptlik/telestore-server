@@ -130,6 +130,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Rehearse the published Procfile processes and nginx configuration over trusted HTTPS. Verify zero users and closed registration before creating a synthetic test account, then round-trip an actual multi-chunk upload through the proxy.
 - [ ] Provision a fresh database on the intended hosting platform. Verify zero account rows after migrations, disable password and Google registration, and validate HTTPS and deployment settings on that platform.
 - [x] Round-trip the exact 2 GiB boundary through the packaged stack and local simulator. Measure concurrent cancellations and verify fencing after terminating a worker during provider I/O.
+- [x] Verify recovery from a real Telegram send whose acknowledgment was discarded, and test that late worker replies and overlapping receipt lookups publish one result.
 - [ ] Validate the target proxy and measure actual Telegram performance at the hosted upload limit and expected concurrency. Repeat the cancellation and worker-interruption drills against the intended deployment.
 - [ ] Finalize hosted-service disclosures and provider terms review before accepting customer files.
 - [ ] Confirm revocation for any historical Telegram sessions and rotation for exposed credentials. Keep the legacy repository private.

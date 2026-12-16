@@ -2,6 +2,7 @@ import os
 import logging
 from celery import shared_task
 from .models import StoredFile, UploadJob, ResumableUpload
+from .upload_execution import StaleUploadState
 from .telegram_utils import (
     upload_file_via_owned_session_async,
     upload_file_via_user_client_async,
@@ -11,10 +12,12 @@ from .telegram_utils import (
 import asyncio
 import uuid
 import threading
+from time import monotonic
 from functools import wraps
 from django.utils import timezone
 from django.conf import settings
 from django.db import connections, transaction
+from django.db.models import F
 
 
 logger = logging.getLogger(__name__)
@@ -82,22 +85,33 @@ def mark_stale_upload_workers():
 def reconcile_unknown_upload_outcomes(limit=50):
     """Resolve exact correlation markers before escalating uncertain sends to review."""
     from core.models import UploadAttempt
-    from core.telegram_utils import find_message_by_operation_token
+    from core.telegram_utils import TelegramSessionAuthorizationError, find_message_by_operation_token
     from core.upload_execution import confirm_reconciled_attempt, reconcile_unknown_attempts
 
     resolved = 0
-    attempts = UploadAttempt.objects.select_related('upload_job__channel').filter(
+    attempts = UploadAttempt.objects.select_related('channel').filter(
         outcome=UploadAttempt.OUTCOME_UNKNOWN,
         upload_job__phase=UploadJob.PHASE_RECONCILING,
+        upload_job__current_attempt_id=F('pk'),
+        channel__isnull=False,
     ).order_by('finished_at')[:limit]
+    deadline = monotonic() + 12
     for attempt in attempts:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
         try:
             receipt = find_message_by_operation_token(
-                attempt.upload_job.channel.chat_id, str(attempt.operation_id),
+                attempt.channel.chat_id, str(attempt.operation_id), timeout=remaining,
             )
             if receipt:
                 confirm_reconciled_attempt(attempt.pk, receipt)
                 resolved += 1
+        except StaleUploadState:
+            continue
+        except (TimeoutError, TelegramSessionAuthorizationError):
+            logger.info('Upload reconciliation deferred because the Telegram session is unavailable.')
+            break
         except Exception:
             logger.exception('Upload reconciliation lookup failed attempt_id=%s', attempt.pk)
     return {'resolved': resolved, 'review_required': reconcile_unknown_attempts(limit=limit)}
@@ -274,7 +288,6 @@ def claimed_upload(task):
             from core.upload_execution import (
                 CapacityUnavailable,
                 defer_attempt_for_capacity,
-                StaleUploadState,
                 claim_attempt,
                 current_worker_registration,
             )
@@ -356,34 +369,32 @@ def upload_bot_file_task(self, upload_job_id, claim=None):
             from core.upload_execution import record_bot_channel_result
             record_bot_channel_result(bot.pk, upload_job.channel_id, success=True)
 
-        stored_file, _created = StoredFile.objects.get_or_create(
-            file_id=str(file_id),
-            defaults={
-                "message_id": int(message_id),
-                "original_filename": upload_job.original_filename,
-                "mime_type": upload_job.mime_type,
-                "size_bytes": upload_job.size_bytes,
-                "uploader": upload_job.user,
-                "api_key": upload_job.api_key,
-                "bot": bot,
-                "channel": upload_job.channel,
-                "is_large_file": False,
-            },
-        )
-
-        if (stored_file.uploader_id != upload_job.user_id or
-                stored_file.channel_id != upload_job.channel_id or
-                stored_file.message_id != int(message_id)):
-            raise ValueError('Provider file identity conflicts with an existing record')
-
         if claim:
             from core.upload_execution import finalize_attempt_success
             upload_job = finalize_attempt_success(
-                claim,
-                stored_file=stored_file,
+                claim, bot=bot,
                 provider_receipt={'file_id': str(file_id), 'message_id': int(message_id), 'transport': 'bot'},
             )
+            stored_file = upload_job.stored_file
         else:
+            stored_file, _created = StoredFile.objects.get_or_create(
+                file_id=str(file_id),
+                defaults={
+                    "message_id": int(message_id),
+                    "original_filename": upload_job.original_filename,
+                    "mime_type": upload_job.mime_type,
+                    "size_bytes": upload_job.size_bytes,
+                    "uploader": upload_job.user,
+                    "api_key": upload_job.api_key,
+                    "bot": bot,
+                    "channel": upload_job.channel,
+                    "is_large_file": False,
+                },
+            )
+            if (stored_file.uploader_id != upload_job.user_id or
+                    stored_file.channel_id != upload_job.channel_id or
+                    stored_file.message_id != int(message_id)):
+                raise ValueError('Provider file identity conflicts with an existing record')
             upload_job.status = UploadJob.STATUS_SUCCESS
             upload_job.stored_file = stored_file
             upload_job.error_message = ''
@@ -392,6 +403,8 @@ def upload_bot_file_task(self, upload_job_id, claim=None):
 
         return build_upload_success_payload(stored_file)
 
+    except StaleUploadState:
+        return {'status': 'ignored', 'upload_id': upload_job_id}
     except Exception as e:
         from core.alerts import record_operational_alert
         record_operational_alert(
@@ -484,26 +497,25 @@ def upload_large_file_task(self, upload_job_id, claim=None):
         finally:
             loop.close()
 
-        stored_file = StoredFile.objects.create(
-            file_id=str(file_id),
-            message_id=int(message_id),
-            original_filename=upload_job.original_filename,
-            mime_type=upload_job.mime_type,
-            size_bytes=upload_job.size_bytes,
-            uploader=upload_job.user,
-            api_key=upload_job.api_key,
-            channel=upload_job.channel,
-            is_large_file=True
-        )
-
         if claim:
             from core.upload_execution import finalize_attempt_success
             upload_job = finalize_attempt_success(
                 claim,
-                stored_file=stored_file,
                 provider_receipt={'file_id': str(file_id), 'message_id': int(message_id), 'transport': 'user_client'},
             )
+            stored_file = upload_job.stored_file
         else:
+            stored_file = StoredFile.objects.create(
+                file_id=str(file_id),
+                message_id=int(message_id),
+                original_filename=upload_job.original_filename,
+                mime_type=upload_job.mime_type,
+                size_bytes=upload_job.size_bytes,
+                uploader=upload_job.user,
+                api_key=upload_job.api_key,
+                channel=upload_job.channel,
+                is_large_file=True,
+            )
             upload_job.status = UploadJob.STATUS_SUCCESS
             upload_job.stored_file = stored_file
             upload_job.error_message = ''
@@ -512,6 +524,8 @@ def upload_large_file_task(self, upload_job_id, claim=None):
 
         return build_upload_success_payload(stored_file)
 
+    except StaleUploadState:
+        return {'status': 'ignored', 'upload_id': upload_job_id}
     except Exception as e:
         from core.alerts import record_operational_alert
         record_operational_alert(

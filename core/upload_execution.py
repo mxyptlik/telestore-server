@@ -556,15 +556,18 @@ def mark_attempt_unknown(claim: AttemptClaim, reason_code: str) -> UploadJob:
     """Enter reconciliation. It never schedules an automatic resend."""
     now = timezone.now()
     with transaction.atomic():
-        attempt = UploadAttempt.objects.select_for_update().select_related('upload_job').get(pk=claim.attempt_id)
+        attempt = UploadAttempt.objects.select_for_update().get(pk=claim.attempt_id)
         if attempt.ownership_token != claim.ownership_token or attempt.generation != claim.generation:
             raise StaleUploadState('Attempt ownership is stale')
+        job = UploadJob.objects.select_for_update().get(pk=attempt.upload_job_id)
+        if (job.current_attempt_id != attempt.pk or job.phase != UploadJob.PHASE_TRANSFERRING
+                or attempt.outcome != UploadAttempt.OUTCOME_PENDING or not attempt.send_intent_at):
+            raise StaleUploadState('Attempt is no longer awaiting a provider outcome')
         attempt.outcome = UploadAttempt.OUTCOME_UNKNOWN
         attempt.outcome_code = reason_code
         attempt.finished_at = now
         attempt.retry_eligible = False
         attempt.save(update_fields=['outcome', 'outcome_code', 'finished_at', 'retry_eligible', 'updated_at'])
-        job = attempt.upload_job
         job.phase = UploadJob.PHASE_RECONCILING
         job.status = UploadJob.STATUS_PROCESSING
         job.reason_code = reason_code
@@ -579,16 +582,51 @@ def mark_attempt_unknown(claim: AttemptClaim, reason_code: str) -> UploadJob:
         return job
 
 
-def finalize_attempt_success(claim: AttemptClaim, *, stored_file, provider_receipt: dict) -> UploadJob:
+def finalize_attempt_success(claim: AttemptClaim, *, provider_receipt: dict, bot=None,
+                             reconciled: bool = False) -> UploadJob:
     """Commit provider evidence and file result under the current attempt fence."""
     now = timezone.now()
     with transaction.atomic():
-        attempt = UploadAttempt.objects.select_for_update().select_related('upload_job').get(pk=claim.attempt_id)
+        attempt = UploadAttempt.objects.select_for_update().get(pk=claim.attempt_id)
         if attempt.ownership_token != claim.ownership_token or attempt.generation != claim.generation:
             raise StaleUploadState('Attempt ownership is stale')
         job = UploadJob.objects.select_for_update().get(pk=attempt.upload_job_id)
-        if job.current_attempt_id != attempt.pk:
-            raise StaleUploadState('Attempt is no longer current')
+        expected_outcome = UploadAttempt.OUTCOME_UNKNOWN if reconciled else UploadAttempt.OUTCOME_PENDING
+        expected_phases = (
+            {UploadJob.PHASE_RECONCILING, UploadJob.PHASE_REVIEW_REQUIRED}
+            if reconciled else {UploadJob.PHASE_TRANSFERRING}
+        )
+        if (job.current_attempt_id != attempt.pk or job.phase not in expected_phases
+                or attempt.outcome != expected_outcome or not attempt.send_intent_at):
+            raise StaleUploadState('Attempt is no longer eligible to confirm a delivery')
+        if attempt.channel_id != job.channel_id:
+            raise InvalidUploadTransition('Attempt channel no longer matches the upload channel')
+        if reconciled and provider_receipt.get('size_bytes') != job.size_bytes:
+            raise InvalidUploadTransition('Recovered document size does not match the upload')
+        if reconciled and provider_receipt.get('operation_id') != str(attempt.operation_id):
+            raise InvalidUploadTransition('Recovered receipt does not match the upload attempt')
+
+        message_id = int(provider_receipt['message_id'])
+        files = StoredFile.all_objects.select_for_update()
+        try:
+            # Recover a historical row even if the Bot API and Telethon use different file IDs.
+            stored_file = files.get(channel_id=job.channel_id, message_id=message_id)
+        except StoredFile.DoesNotExist:
+            stored_file, _ = files.get_or_create(
+                file_id=str(provider_receipt['file_id']),
+                defaults={
+                    'message_id': message_id, 'original_filename': job.original_filename,
+                    'mime_type': job.mime_type, 'size_bytes': job.size_bytes,
+                    'uploader_id': job.user_id, 'api_key_id': job.api_key_id, 'channel_id': job.channel_id,
+                    'bot': bot, 'is_large_file': provider_receipt['transport'] != 'bot',
+                },
+            )
+        except StoredFile.MultipleObjectsReturned:
+            raise InvalidUploadTransition('Several stored files reference the same provider message') from None
+        if (stored_file.deleted_at or stored_file.purged_at or stored_file.channel_id != job.channel_id
+                or stored_file.message_id != message_id or stored_file.uploader_id != job.user_id
+                or stored_file.api_key_id != job.api_key_id or stored_file.size_bytes != job.size_bytes):
+            raise InvalidUploadTransition('Provider file identity conflicts with an existing record')
         attempt.provider_receipt = provider_receipt
         attempt.outcome = UploadAttempt.OUTCOME_CONFIRMED_SUCCESS
         attempt.outcome_code = ''
@@ -722,7 +760,7 @@ def reconcile_unknown_attempts(*, now=None, limit: int = 50) -> int:
     now = now or timezone.now()
     cutoff = now - timedelta(seconds=settings.UPLOAD_REVIEW_AFTER_SECONDS)
     with transaction.atomic():
-        jobs = list(UploadJob.objects.select_for_update().filter(
+        jobs = list(UploadJob.objects.select_for_update(of=('self',)).filter(
             phase=UploadJob.PHASE_RECONCILING,
             reconciliation_started_at__lte=cutoff,
             current_attempt__outcome=UploadAttempt.OUTCOME_UNKNOWN,
@@ -744,22 +782,6 @@ def reconcile_unknown_attempts(*, now=None, limit: int = 50) -> int:
 
 def confirm_reconciled_attempt(attempt_id: UUID, provider_receipt: dict) -> UploadJob:
     """Complete an unknown attempt only when an exact provider receipt is found."""
-    attempt = UploadAttempt.objects.select_related('upload_job').get(pk=attempt_id)
-    job = attempt.upload_job
-    if attempt.outcome != UploadAttempt.OUTCOME_UNKNOWN or job.current_attempt_id != attempt.pk:
-        raise InvalidUploadTransition('Only the current unknown attempt can be reconciled')
-    file_id = str(provider_receipt['file_id'])
-    message_id = int(provider_receipt['message_id'])
-    stored_file, _ = StoredFile.objects.get_or_create(
-        file_id=file_id,
-        defaults={
-            'message_id': message_id, 'original_filename': job.original_filename,
-            'mime_type': job.mime_type, 'size_bytes': job.size_bytes,
-            'uploader': job.user, 'api_key': job.api_key, 'channel': job.channel,
-            'is_large_file': job.size_bytes > getattr(settings, 'BOT_UPLOAD_MAX_SIZE', 20 * 1024 * 1024),
-        },
-    )
-    if stored_file.channel_id != job.channel_id or stored_file.message_id != message_id:
-        raise InvalidUploadTransition('Reconciled provider receipt conflicts with an existing file')
+    attempt = UploadAttempt.objects.get(pk=attempt_id)
     claim = AttemptClaim(attempt.pk, attempt.ownership_token, attempt.generation)
-    return finalize_attempt_success(claim, stored_file=stored_file, provider_receipt=provider_receipt)
+    return finalize_attempt_success(claim, provider_receipt=provider_receipt, reconciled=True)

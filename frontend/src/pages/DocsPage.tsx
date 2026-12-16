@@ -136,7 +136,7 @@ python manage.py sync_bot_from_env`}</Code>
 from core.telegram_utils import get_user_client, disconnect_client
 
 async def authorize():
-    client = await get_user_client()
+    client = await get_user_client(interactive=True)
     await disconnect_client(client)
 
 asyncio.run(authorize())`}</Code>
