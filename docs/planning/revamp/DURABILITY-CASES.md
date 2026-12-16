@@ -229,7 +229,7 @@ The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actu
 - All 200 planned cases passed on disposable PostgreSQL 16, including all 75 edge cases. The suite recorded four additional passing subtests inside the planned cases.
 - The complete PostgreSQL suite passed 393 tests after the provider-limit changes.
 - The supplemental SQLite run passed 390 tests. Three PostgreSQL-specific concurrency tests were skipped on SQLite and passed in the PostgreSQL matrix.
-- All 80 frontend tests and 69 standalone SDK tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
+- All 81 frontend tests and 69 standalone SDK tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
 - Two completion requests can pass the same receipt to finalization. A late request now returns the already accepted job if the first request removed the staging file. Once a job is accepted, a failed unlink keeps the receipt eligible for cleanup and leaves the acceptance response intact.
 - Two requests at the same chunk offset produced one committed chunk and one conflict with the authoritative offset. Concurrent reservation against a five-byte account limit admitted one four-byte receipt and rejected the other.
 - The exact 2 GiB receipt was accepted and the 2 GiB plus one byte request was rejected. This check used metadata with an empty receipt file. Separate tests wrote and verified actual 8 MiB browser chunks.
@@ -261,6 +261,18 @@ The packaged stack ran on an isolated Docker network with PostgreSQL 16, Redis, 
 - Stopped the Celery worker with SIGKILL after the simulator persisted a synthetic file and before it returned a receipt. Lease expiry fenced the worker and released capacity. The staged object remained on disk, the job entered staff review with retry disabled, and idempotent replay returned the original job. The simulator saw one send for the interrupted file. The replacement worker completed a separate upload.
 - The Procfile now uses the same 600-second Gunicorn timeout as the Docker entry point. Large completions copy and hash bytes before responding. The target proxy timeout and Gunicorn concurrency need validation at deployment.
 
+## HTTPS and initial-launch rehearsal
+
+The candidate image ran the published Procfile commands against fresh PostgreSQL 16, Redis and an isolated Bot API simulator. The [nginx example](../../../deploy/nginx.conf.example) terminated TLS with a disposable certificate that the smoke client trusted. The cluster used an internal Docker network and synthetic credentials.
+
+- The email preflight accepted an empty schema before migrations. Django deployment checks and the read-only `check_empty_launch` command passed after migrations. Both password registration routes and the Google authentication route returned 403 over HTTPS. The database still had zero users after the probes.
+- HTTP redirected to HTTPS. The page returned its configured HSTS header, emitted a secure CSRF cookie and loaded the production JavaScript bundle. A synthetic staging login then issued a secure session cookie.
+- nginx rejected a 16 MiB plus one byte chunk with HTTP 413 and the stored receipt offset stayed at zero. Two 8 MiB chunks and a nine-byte tail completed one durable job. Completion replay returned the same job ID, the 16,777,225-byte download matched SHA-256, and a six-byte range returned the expected bytes.
+- PostgreSQL recorded fresh Beat heartbeats from both Procfile worker queues, `celery` and `telegram-session`.
+- The final PostgreSQL regression run passed 397 tests and eight subtests. The SQLite-only check skipped on PostgreSQL and passed in the targeted SQLite run.
+
 ## Public source
 
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.
+
+The web quickstart pins a public SDK commit. Running its install command in a fresh target installed and imported SDK 0.2.0. The package index still showed version 0.1.0 during this verification. [PyPI release history](https://pypi.org/project/telestore/#history)

@@ -1,4 +1,5 @@
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -8,6 +9,14 @@ from django.test import TransactionTestCase
 
 
 class EmailPreflightTests(TransactionTestCase):
+    def test_fresh_database_without_user_table_skips_the_account_query(self):
+        output = StringIO()
+        with patch.object(connection.introspection, 'table_names', return_value=[]):
+            with patch('core.management.commands.check_account_emails.User.objects.using') as accounts:
+                call_command('check_account_emails', stdout=output)
+        self.assertIn('user table does not exist yet', output.getvalue())
+        accounts.assert_not_called()
+
     def test_reports_account_ids_on_pre_migration_schema_without_changing_accounts(self):
         executor = MigrationExecutor(connection)
         original_targets = executor.loader.graph.leaf_nodes()

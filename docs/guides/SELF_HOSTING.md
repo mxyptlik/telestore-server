@@ -75,12 +75,15 @@ cd frontend
 npm ci
 npm run build
 cd ..
+python manage.py check_account_emails
 python manage.py migrate
 python manage.py collectstatic --noinput
+python manage.py check --deploy --fail-level WARNING
+python manage.py check_empty_launch
 python manage.py sync_bot_from_env
 ```
 
-The last command registers the configured bot(s), calling Telegram when needed. A fresh database can remain at zero user rows while customer onboarding is paused. Verify it with `python manage.py shell -c "from core.models import User; assert User.objects.count() == 0"` before adding any users. Run `python manage.py createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
+The last command registers the configured bot(s), calling Telegram when needed. Run `check_empty_launch` before the first deployment while customer onboarding is paused. It verifies PostgreSQL, applied migrations, zero user accounts, closed password and Google registration, HTTPS settings and staged uploads. Use it before adding any operator accounts. Run `createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
 
 For a fork/public site, copy frontend/.env.example to frontend/.env.local and set VITE_REPOSITORY_URL before building. VITE_ values are public build configuration; never put server credentials there.
 
@@ -123,6 +126,8 @@ Terminate TLS at the trusted proxy. Forward application requests to127.0.0.1:800
 Django's production settings use secure cookies and HTTPS redirects. Only trust forwarded scheme headers from your proxy; do not expose the application upstream directly to untrusted clients. This project does not install a TLS certificate or a proxy configuration for your domain.
 
 Upload completion copies and hashes the staged bytes before acknowledging the job. The Docker and Procfile commands give Gunicorn up to 600 seconds. Set `WEB_CONCURRENCY` in the service environment and measure simultaneous completions and downloads on the target host. Size the proxy's upstream timeout from the measured completion time at your upload limit.
+
+The [nginx example](../../deploy/nginx.conf.example) routes the built assets through WhiteNoise and sets separate body limits for multipart uploads and resumable chunks. Match the chunk limit to your deployment, replace the hostname and certificate paths, and run `nginx -t` before reloading. The example assumes nginx is the public edge. Set `PASSWORD_RESET_TRUSTED_PROXIES` to the address Django sees for nginx, such as `127.0.0.1` for the loopback upstream in the example. If a load balancer sits in front of nginx, configure trusted client address attribution for that topology. [nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ## Container image
 

@@ -7,6 +7,8 @@ import Brand from '../components/Brand';
 import { PROJECT_ISSUES_URL, REPOSITORY_URL } from '../lib/project';
 import './docs.css';
 
+const SDK_INSTALL_COMMAND = 'python -m pip install "git+https://github.com/mxyptlik/telestore-python.git@c598076cd255e5bce14553c367179e05877d67e2"';
+
 const topics = [
   { id: 'quickstart', label: 'Quickstart', description: 'Upload your first file.' },
   { id: 'installation', label: 'Installation', description: 'Set up the Python SDK.' },
@@ -105,7 +107,11 @@ SECURE_SSL_REDIRECT=True
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/telestore
 CELERY_BROKER_URL=redis://127.0.0.1:6379/0
 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/1
+CACHE_URL=redis://127.0.0.1:6379/2
+FEATURE_SIGNUP=False
+FEATURE_GOOGLE_LOGIN=False
 TELEGRAM_SESSION_DIR=/srv/telestore/data/sessions
+UPLOAD_DIRECT_ENABLED=False
 UPLOAD_STAGING_DIR=/srv/telestore/data/staging
 UPLOAD_SCRATCH_DIR=/srv/telestore/data/scratch
 UPLOAD_RESUMABLE_DIR=/srv/telestore/data/receipts`}</Code>
@@ -116,11 +122,13 @@ UPLOAD_RESUMABLE_DIR=/srv/telestore/data/receipts`}</Code>
 npm ci
 npm run build
 cd ..
+python manage.py check_account_emails
 python manage.py migrate
 python manage.py collectstatic --noinput
-python manage.py createsuperuser
+python manage.py check --deploy --fail-level WARNING
+python manage.py check_empty_launch
 python manage.py sync_bot_from_env`}</Code>
-          <p>The superuser operates /owner/. Normal file-storage accounts register through /auth/signup/, which provisions their channel membership.</p>
+          <p>Run the empty-launch check before creating any users. Create a superuser when an operator needs access to /owner/.</p>
         </Section>
         <Section title="Authorize the Telegram session">
           <p>Before starting workers, run python manage.py shell interactively on the session host. Complete the phone/code and any Telegram two-step verification locally:</p>
@@ -144,7 +152,7 @@ celery -A TeleStore beat -l info`}</Code>
           <p>Serve /static/ from STATIC_ROOT behind your HTTPS reverse proxy; proxy application routes to port 8000 and forward the original HTTPS scheme. The Dockerfile builds the application image; database, Redis, workers, Beat and private mounts are separate deployment services.</p>
         </Section>
         <Section title="Verify, operate and update">
-          <p>Run python manage.py check --deploy. Sign up, upload a test file through to successful storage, download and compare it, then test sharing, revocation and Trash/restore. Check both queue heartbeats in the owner console.</p>
+          <p>In staging, register a test account, upload a synthetic file, download and compare it, then test sharing, revocation and Trash/restore. Check both queue heartbeats in the owner console.</p>
           <p>Before updates, back up the database and configuration. Build assets and run migrations before switching traffic, then restart web, workers and Beat together. Rehearse provider-verified restore and rollback with your own infrastructure.</p>
           <p>Source runbooks: docs/guides/SELF_HOSTING.md, docs/guides/UPLOAD_CONFIGURATION_GUIDE.md, docs/guides/BACKUP_RECOVERY.md and operations/README.md.</p>
           <a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer">Open the repository</a>
@@ -186,16 +194,12 @@ npm run build`}</Code>
     case 'installation':
       return (
         <>
-          <Section title="From this repository">
-            <p>The checked-in SDK identifies as version 0.2.0. From the repository checkout:</p>
-            <Code language="shell">{'python -m pip install -e ./sdk/python'}</Code>
+          <Section title="From the public SDK repository">
+            <p>With Git and Python 3.10 or newer installed, use this command for the SDK revision that matches these examples.</p>
+            <Code language="shell">{SDK_INSTALL_COMMAND}</Code>
           </Section>
-          <Section title="From PyPI">
-            <Code language="shell">{'python -m pip install telestore'}</Code>
-            <p>
-              This installs the published package. Its release may differ from this checkout; check
-              the installed version before using newer methods.
-            </p>
+          <Section title="From a server checkout">
+            <Code language="shell">{'python -m pip install ./sdk/python'}</Code>
             <Code language="shell">
               {'python -c "import telestore; print(telestore.__version__)"'}
             </Code>
@@ -376,9 +380,9 @@ result = client.wait_for_upload(task_id)`}</Code>
       return (
         <>
           <Section title="1. Install">
-            <Code language="shell">{'python -m pip install -e ./sdk/python'}</Code>
+            <Code language="shell">{SDK_INSTALL_COMMAND}</Code>
             <p>
-              Run from the repository checkout. For a published package, see{' '}
+              For other setup options, see{' '}
               <Link to="/docs/client-library/?topic=installation">installation</Link>.
             </p>
           </Section>

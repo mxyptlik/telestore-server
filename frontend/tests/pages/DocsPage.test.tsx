@@ -46,7 +46,14 @@ describe('public SDK documentation', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Self-host TeleStore' })).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Authorize the Telegram session' })).toBeVisible();
     expect(screen.getByText(/-Q telegram-session -P threads -c 2/)).toBeVisible();
+    expect(screen.getByText(/python manage.py check_empty_launch/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Open the repository' })).toHaveAttribute('href', 'https://github.com/mxyptlik/telestore-server');
+  });
+  it('installs the current Python SDK from the public source revision', () => {
+    render(<MemoryRouter initialEntries={['/docs/?topic=installation']}><DocsPage /></MemoryRouter>);
+
+    expect(screen.getByText(/python -m pip install "git\+https:\/\/github\.com\/mxyptlik\/telestore-python\.git@[a-f0-9]{40}"/)).toBeVisible();
+    expect(screen.queryByText('python -m pip install telestore')).not.toBeInTheDocument();
   });
   it('links contribution instructions to issues and pull requests', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=contributing']}><DocsPage /></MemoryRouter>);

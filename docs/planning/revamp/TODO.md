@@ -127,6 +127,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Verify Telegram Bot API and Telethon transfers with synthetic files. Verify queued work survives worker unavailability and verify recovery from a live replica.
 - [x] Verify the staging PostgreSQL database has zero user rows immediately following migrations and before creating the isolated test fixture.
 - [x] Publish and verify anonymous Git access to the new MIT-licensed server and Python SDK repositories. Build the SDK wheel and source archive.
+- [x] Rehearse the published Procfile processes and nginx configuration over trusted HTTPS. Verify zero users and closed registration before creating a synthetic test account, then round-trip an actual multi-chunk upload through the proxy.
 - [ ] Provision a fresh database on the intended hosting platform. Verify zero account rows after migrations, disable password and Google registration, and validate HTTPS and deployment settings on that platform.
 - [x] Round-trip the exact 2 GiB boundary through the packaged stack and local simulator. Measure concurrent cancellations and verify fencing after terminating a worker during provider I/O.
 - [ ] Validate the target proxy and measure actual Telegram performance at the hosted upload limit and expected concurrency. Repeat the cancellation and worker-interruption drills against the intended deployment.

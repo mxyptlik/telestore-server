@@ -16,6 +16,10 @@ class Command(BaseCommand):
         parser.add_argument('--database', choices=tuple(connections), default=DEFAULT_DB_ALIAS)
 
     def handle(self, *args, **options):
+        database = connections[options['database']]
+        if User._meta.db_table not in database.introspection.table_names():
+            self.stdout.write('The user table does not exist yet. There are no existing accounts to check.')
+            return
         accounts = (
             User.objects.using(options['database'])
             .exclude(email__regex=r'^\s*$')
