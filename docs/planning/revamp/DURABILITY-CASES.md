@@ -272,6 +272,7 @@ The candidate image ran the published Procfile commands against fresh PostgreSQL
 - HTTP redirected to HTTPS. The page returned its configured HSTS header, emitted a secure CSRF cookie and loaded the production JavaScript bundle. A synthetic staging login then issued a secure session cookie.
 - nginx rejected a 16 MiB plus one byte chunk with HTTP 413 and the stored receipt offset stayed at zero. Two 8 MiB chunks and a nine-byte tail completed one durable job. Completion replay returned the same job ID, the 16,777,225-byte download matched SHA-256, and a six-byte range returned the expected bytes.
 - PostgreSQL recorded fresh Beat heartbeats from both Procfile worker queues, `celery` and `telegram-session`.
+- A separate probe drill stopped and restarted disposable PostgreSQL. Through Django's HTTP and HTTPS request paths, `/healthz/` returned 200 throughout. `/readyz/` returned 503 before migrations, 200 with a migrated zero-user database, 503 during the outage, and 200 after restart. Normal HTTP routes still redirected to HTTPS.
 - The final PostgreSQL regression run passed 397 tests and eight subtests. The SQLite-only check skipped on PostgreSQL and passed in the targeted SQLite run.
 
 ## Live acknowledgment recovery

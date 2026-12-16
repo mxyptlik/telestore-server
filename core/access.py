@@ -192,7 +192,8 @@ def current_user(request):
 
 
 PUBLIC_ROUTES = {'signup', 'login', 'logout', 'signup_json', 'login_json', 'google_auth_json',
-                 'logout_json', 'csrf_cookie', 'session_status', 'password_reset_request', 'password_reset_confirm'}
+                 'logout_json', 'csrf_cookie', 'session_status', 'password_reset_request', 'password_reset_confirm',
+                 'liveness', 'readiness'}
 
 # Preserve existing session-login redirects without delegating unauthenticated
 # requests to a business view. These routes already used @login_required.

@@ -16,9 +16,12 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from core.health import liveness, readiness
 from core.views import serve_react_app
 
 urlpatterns = [
+    path('healthz/', liveness, name='liveness'),
+    path('readyz/', readiness, name='readiness'),
     path('admin/', admin.site.urls),
     path('api/v1/ops/', include('operations.urls')),
     path('owner/', serve_react_app, name='owner_console'),

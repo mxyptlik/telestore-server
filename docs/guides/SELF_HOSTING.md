@@ -141,6 +141,8 @@ The Dockerfile builds frontend and Python dependencies and starts Gunicorn on800
 
 ## Validate your deployment
 
+Use `GET /healthz/` for process liveness and `GET /readyz/` to check whether the web process can read the application database. Readiness returns HTTP 503 if the account table is missing or unreadable. Configure the probe to require HTTP 200. These two paths also work over HTTP on the private Gunicorn upstream so a platform health check can read the response directly. Use HTTPS for checks through the public proxy. The probes make no Telegram or broker calls. Verify migrations with `check_empty_launch` for a first deployment and check both queue heartbeats separately before opening onboarding.
+
 An incomplete room provision can be resumed with `python manage.py resume_room_provision` using the authorized storage session.
 
 The image defaults to PostgreSQL 16 client tools. If your server uses another major version, set `--build-arg POSTGRES_MAJOR=<server-major>` and exercise dump and restore against that version. The image obtains versioned client packages from the PostgreSQL project’s signed Debian repository.
