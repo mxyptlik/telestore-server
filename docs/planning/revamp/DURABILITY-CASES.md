@@ -1,0 +1,237 @@
+# TeleStore durability verification
+
+This matrix contains 200 individually executable cases, including 75 edge cases. It combines existing regression coverage with targeted receipt and concurrency cases added for this verification. The frontend test suite and live provider drill are additional checks. A test that exercises a provider mock does not establish Telegram delivery.
+
+## Paths and effects
+
+| Product path | Direct outcome | Follow-on invariants |
+|---|---|---|
+| Signup, login, Google, session and recovery | Validate identity, issue or revoke access | Existing users stay reachable. Rejected writes do not reserve storage or expose credentials. |
+| API key creation, authorization and revocation | Apply the correct permission and ownership boundary | One customer cannot discover or mutate another customer's files or job status. Revoked keys lose access. |
+| Upload admission, multipart and resumable chunks | Enforce length, offset, quota and available disk | Rejected input leaves positions and reservation counts intact. Concurrent requests cannot consume the same capacity twice. |
+| Finalization, Redis outbox and Telegram workers | Convert accepted bytes to a durable job and send at most one confirmed attempt | Concurrent replay returns the same job. Loss of a provider acknowledgment goes to review. Completed cleanup preserves status and retry identity. |
+| File listing, folders, rename, search and pagination | Return the requested account's metadata and stable cursors | Renames do not transfer bytes. Pages avoid duplicates and preserve ownership boundaries. |
+| Downloads, ranges, public links and SDK resume | Return only authorized bytes from the intended representation | The client must never mix two files. Revoke and expiry checks remain effective after links have been issued. |
+| Trash, recovery, replicas and encrypted database backup | Recover verified storage or refuse unsafe deletion | No unknown transfer is silently replayed. A surviving replica and migration history remain usable after recovery. |
+| Owner console, feature gates, metrics and alerts | Enforce owner scope and expose recorded state | Ordinary users see no platform data. Retries and duplicate delivery do not inflate observed events. |
+| Python SDK and browser recovery | Follow server status, IDs and transfer contracts | Accepted uploads remain discoverable after interruptions. Credentials do not move across origins. |
+
+The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actual bytes on a smaller scale. PostgreSQL concurrency tests use two simultaneous connections and assert both the response and persisted state.
+
+## Case checklist
+
+| ID | Class | Area | Executable test | Result |
+|---|---|---|---|---|
+| DUR-001 | Core | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_admin_creation_hashes_entered_password` | [x] Passed |
+| DUR-002 | Core | authentication | `tests/authentication/test_backup_registration.py::RoomBackupRegistrationTests::test_joining_existing_room_supplies_destination_to_worker` | [x] Passed |
+| DUR-003 | Core | authentication | `tests/authentication/test_client_contracts.py::ClientSessionContractTests::test_logout_session_does_not_expose_previous_user` | [x] Passed |
+| DUR-004 | Core | authentication | `tests/authentication/test_customer_journeys.py::CustomerJourneyTests::test_api_key_create_use_and_revoke` | [x] Passed |
+| DUR-005 | Core | authentication | `tests/authentication/test_google_auth.py::GoogleAuthJsonViewTests::test_creates_new_user_and_assigns_dining_room` | [x] Passed |
+| DUR-006 | Core | authentication | `tests/authentication/test_password_reset.py::PasswordRecoveryTests::test_limits_and_csrf_are_enforced` | [x] Passed |
+| DUR-007 | Core | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_existing_email_cannot_be_registered_with_different_case` | [x] Passed |
+| DUR-008 | Core | authentication | `tests/authentication/test_backup_registration.py::RoomBackupRegistrationTests::test_new_room_provisioning_registers_its_created_backup_channel` | [x] Passed |
+| DUR-009 | Core | authentication | `tests/authentication/test_client_contracts.py::ClientSessionContractTests::test_superuser_is_not_implied_by_staff_status` | [x] Passed |
+| DUR-010 | Core | authentication | `tests/authentication/test_customer_journeys.py::CustomerJourneyTests::test_search_metadata_share_trash_and_restore_journey` | [x] Passed |
+| DUR-011 | Core | authentication | `tests/authentication/test_google_auth.py::GoogleAuthJsonViewTests::test_returns_clear_token_validation_errors` | [x] Passed |
+| DUR-012 | Core | authentication | `tests/authentication/test_password_reset.py::PasswordRecoveryTests::test_normalized_mailbox_receives_one_recovery_link` | [x] Passed |
+| DUR-013 | Core | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_login_resolves_normalized_email_to_legacy_username` | [x] Passed |
+| DUR-014 | Core | authentication | `tests/authentication/test_client_contracts.py::AuthenticationPageCompatibilityTests::test_auth_get_uses_built_spa_and_sets_csrf_cookie` | [x] Passed |
+| DUR-015 | Core | authentication | `tests/authentication/test_customer_journeys.py::CustomerJourneyTests::test_session_revocation_is_account_scoped_and_keeps_current_session` | [x] Passed |
+| DUR-016 | Core | authentication | `tests/authentication/test_google_auth.py::GoogleTokenVerificationHelperTests::test_passes_clock_skew_to_google_library` | [x] Passed |
+| DUR-017 | Core | authentication | `tests/authentication/test_password_reset.py::PasswordRecoveryTests::test_request_is_neutral_and_email_uses_trusted_origin` | [x] Passed |
+| DUR-018 | Core | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_session_expiry_keeps_revoked_key_active_and_returns_json_error` | [x] Passed |
+| DUR-019 | Core | authentication | `tests/authentication/test_client_contracts.py::AuthenticationPageCompatibilityTests::test_legacy_post_login_remains_compatible_even_with_build` | [x] Passed |
+| DUR-020 | Core | authentication | `tests/authentication/test_customer_journeys.py::CustomerJourneyTests::test_settings_profile_preferences_password_and_login` | [x] Passed |
+| DUR-021 | Core | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_file_not_found` | [x] Passed |
+| DUR-022 | Core | files | `tests/files/test_download_names.py::DownloadDisplayNameTests::test_display_names_are_encoded_by_django` | [x] Passed |
+| DUR-023 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_ambiguous_direct_upload_never_resends` | [x] Passed |
+| DUR-024 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_api_key_is_hashed_and_authenticates` | [x] Passed |
+| DUR-025 | Core | files | `tests/files/test_library.py::LibraryTests::test_bad_filters_and_json` | [x] Passed |
+| DUR-026 | Core | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_browser_chunk_above_form_memory_limit` | [x] Passed |
+| DUR-027 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_html_is_sandboxed_and_downloaded` | [x] Passed |
+| DUR-028 | Core | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_large_file_via_user_client` | [x] Passed |
+| DUR-029 | Core | files | `tests/files/test_download_names.py::DownloadDisplayNameTests::test_existing_files_keep_original_download_name` | [x] Passed |
+| DUR-030 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_delete_via_api_key_works_for_owner` | [x] Passed |
+| DUR-031 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_api_key_list_never_returns_raw_key` | [x] Passed |
+| DUR-032 | Core | files | `tests/files/test_library.py::LibraryTests::test_cursor_pagination_binds_scope_and_owner` | [x] Passed |
+| DUR-033 | Core | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_other_owner_cannot_discover_receipt_or_job_headers` | [x] Passed |
+| DUR-034 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_https_urls_preserve_scheme` | [x] Passed |
+| DUR-035 | Core | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_small_file_with_streaming` | [x] Passed |
+| DUR-036 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_download_returns_bytes_not_url_string` | [x] Passed |
+| DUR-037 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_api_upload_defaults_to_pending_for_small_file` | [x] Passed |
+| DUR-038 | Core | files | `tests/files/test_library.py::LibraryTests::test_folder_page_continues` | [x] Passed |
+| DUR-039 | Core | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_receiving_headers_and_expiration` | [x] Passed |
+| DUR-040 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_plaintext_update_is_always_hashed` | [x] Passed |
+| DUR-041 | Core | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_telegram_error_handling` | [x] Passed |
+| DUR-042 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_paginated_sdk_listing` | [x] Passed |
+| DUR-043 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_backup_endpoint_accepts_internal_token` | [x] Passed |
+| DUR-044 | Core | files | `tests/files/test_library.py::LibraryTests::test_large_library_keeps_response_bounded` | [x] Passed |
+| DUR-045 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_provider_id_collision_does_not_mutate_other_owner` | [x] Passed |
+| DUR-046 | Core | files | `tests/files/test_download.py::DownloadFileTestCase::test_large_file_view_is_also_streamed` | [x] Passed |
+| DUR-047 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_upload_is_idempotent_when_file_id_repeats` | [x] Passed |
+| DUR-048 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_expiring_public_file_requires_signed_link_and_can_be_revoked` | [x] Passed |
+| DUR-049 | Core | files | `tests/files/test_library.py::LibraryTests::test_metadata_rename_preserves_provider_and_filters` | [x] Passed |
+| DUR-050 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_session_management_does_not_expose_bearer` | [x] Passed |
+| DUR-051 | Core | files | `tests/files/test_download.py::GetApiKeyFromRequestTestCase::test_extract_valid_api_key` | [x] Passed |
+| DUR-052 | Core | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_upload_returns_400_on_chat_not_found` | [x] Passed |
+| DUR-053 | Core | files | `tests/files/test_hardening.py::HardeningTests::test_explicit_direct_upload_overrides_async_for_small_file` | [x] Passed |
+| DUR-054 | Core | files | `tests/files/test_library.py::LibraryTests::test_modified_cursor_ties_and_new_insert` | [x] Passed |
+| DUR-055 | Core | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_staff_backup_requires_csrf` | [x] Passed |
+| DUR-056 | Core | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_pre_send_worker_expiry_releases_capacity_and_fences_old_worker` | [x] Passed |
+| DUR-057 | Core | core | `tests/core/test_access.py::AccessPolicyTests::test_existing_object_isolation_is_preserved` | [x] Passed |
+| DUR-058 | Core | core | `tests/core/test_alerts.py::OperationalAlertTests::test_delivery_marks_durable_alert_as_delivered` | [x] Passed |
+| DUR-059 | Core | core | `tests/core/test_database_backup.py::DatabaseBackupTests::test_native_sqlite_round_trip_recovers_metadata` | [x] Passed |
+| DUR-060 | Core | core | `tests/core/test_download_stream.py::TelegramDownloadStreamTests::test_closing_stream_cancels_producer_and_disconnects` | [x] Passed |
+| DUR-061 | Core | core | `tests/core/test_features.py::FeatureTests::test_disabling_login_does_not_block_logout` | [x] Passed |
+| DUR-062 | Core | core | `tests/core/test_management_commands.py::MaintenanceCommandTests::test_explicit_primary_bot_update_does_not_print_token` | [x] Passed |
+| DUR-063 | Core | core | `tests/core/test_recovery.py::RecoveryTests::test_ambiguous_send_is_not_repeated` | [x] Passed |
+| DUR-064 | Core | core | `tests/core/test_session_ownership.py::SessionFileLockTests::test_second_owner_times_out_until_first_releases` | [x] Passed |
+| DUR-065 | Core | core | `tests/core/test_staging.py::FilesystemStagingBackendTests::test_deleting_unknown_object_is_explicit` | [x] Passed |
+| DUR-066 | Core | core | `tests/core/test_telegram_transfers.py::TelegramBotApiUrlTests::test_local_gateway_upload_passes_a_file_uri` | [x] Passed |
+| DUR-067 | Core | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_aged_upload_receives_one_bounded_scheduling_turn` | [x] Passed |
+| DUR-068 | Core | core | `tests/core/test_usage.py::PersonalUsageTests::test_daily_buckets_include_full_first_calendar_day` | [x] Passed |
+| DUR-069 | Core | core | `tests/core/test_access.py::AccessPolicyTests::test_feature_availability_is_separate_from_grants_and_enforced` | [x] Passed |
+| DUR-070 | Core | core | `tests/core/test_download_stream.py::TelegramDownloadStreamTests::test_stream_yields_bounded_chunks_and_clips_requested_length` | [x] Passed |
+| DUR-071 | Core | core | `tests/core/test_management_commands.py::MaintenanceCommandTests::test_imports_have_no_database_side_effects` | [x] Passed |
+| DUR-072 | Core | core | `tests/core/test_recovery.py::RecoveryTests::test_default_policy_prevents_purge` | [x] Passed |
+| DUR-073 | Core | core | `tests/core/test_session_ownership.py::UserClientOwnershipTests::test_client_holds_lock_until_disconnect` | [x] Passed |
+| DUR-074 | Core | core | `tests/core/test_staging.py::FilesystemStagingBackendTests::test_filesystem_materialization_reuses_the_ready_path` | [x] Passed |
+| DUR-075 | Core | core | `tests/core/test_telegram_transfers.py::TelegramBotApiUrlTests::test_local_gateway_url_uses_configured_base` | [x] Passed |
+| DUR-076 | Core | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_bot_health_and_scheduling_accounts_are_shared_records` | [x] Passed |
+| DUR-077 | Core | core | `tests/core/test_usage.py::PersonalUsageTests::test_empty_usage_is_zero_not_sample_data` | [x] Passed |
+| DUR-078 | Core | core | `tests/core/test_access.py::AccessPolicyTests::test_no_role_catalogue_even_for_owner` | [x] Passed |
+| DUR-079 | Core | core | `tests/core/test_management_commands.py::MaintenanceCommandTests::test_unknown_bot_does_not_deactivate_existing_bots` | [x] Passed |
+| DUR-080 | Core | core | `tests/core/test_recovery.py::RecoveryTests::test_delete_blocks_old_links_but_preserves_bytes_and_audit` | [x] Passed |
+| DUR-081 | Core | core | `tests/core/test_staging.py::FilesystemStagingBackendTests::test_object_materialization_enforces_worker_scratch_limit` | [x] Passed |
+| DUR-082 | Core | core | `tests/core/test_telegram_transfers.py::UploadFileViaUserClientSyncTests::test_sync_wrapper_passes_arguments_to_async_function` | [x] Passed |
+| DUR-083 | Core | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_bot_result_updates_shared_channel_health` | [x] Passed |
+| DUR-084 | Core | core | `tests/core/test_usage.py::PersonalUsageTests::test_owner_scope_trash_exclusion_dates_and_display_name` | [x] Passed |
+| DUR-085 | Core | core | `tests/core/test_access.py::AccessPolicyTests::test_registered_action_authentication_is_enforced_before_view` | [x] Passed |
+| DUR-086 | Core | core | `tests/core/test_recovery.py::RecoveryTests::test_deleted_files_excluded_from_backup_and_trash_hides_locations` | [x] Passed |
+| DUR-087 | Core | core | `tests/core/test_staging.py::FilesystemStagingBackendTests::test_verify_detects_changed_staged_content` | [x] Passed |
+| DUR-088 | Core | core | `tests/core/test_telegram_transfers.py::UploadFileViaUserClientSyncTests::test_sync_wrapper_propagates_exceptions` | [x] Passed |
+| DUR-089 | Core | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_capacity_deferral_keeps_the_same_attempt_durably_queued` | [x] Passed |
+| DUR-090 | Core | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_csrf_required_for_post` | [x] Passed |
+| DUR-091 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_activity_distinct_real_cutoff_and_poll_exclusion` | [x] Passed |
+| DUR-092 | Core | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_async_complete_and_close_preserve_async_source` | [x] Passed |
+| DUR-093 | Core | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_explicit_post_queues_existing_task` | [x] Passed |
+| DUR-094 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_all_endpoints_require_active_superuser` | [x] Passed |
+| DUR-095 | Core | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_complete_counts_once_and_preserves_response` | [x] Passed |
+| DUR-096 | Core | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_history_is_bounded_and_sanitized` | [x] Passed |
+| DUR-097 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_completion_dedup_and_inventory_deletion_are_distinct` | [x] Passed |
+| DUR-098 | Core | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_middleware_classifies_public_stream_and_excludes_errors_and_head` | [x] Passed |
+| DUR-099 | Core | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_requires_active_owner_session` | [x] Passed |
+| DUR-100 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_incidents_omit_raw_provider_details` | [x] Passed |
+| DUR-101 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_legacy_sync_response_dedup_and_linked_job` | [x] Passed |
+| DUR-102 | Core | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_rolled_back_success_does_not_persist_event` | [x] Passed |
+| DUR-103 | Core | sdk | `sdk/python/tests/test_client.py::TestClientInit::test_empty_api_key_raises` | [x] Passed |
+| DUR-104 | Core | sdk | `sdk/python/tests/test_recovery.py::test_recovery_methods_use_authenticated_owner_endpoints` | [x] Passed |
+| DUR-105 | Core | sdk | `sdk/python/tests/test_review_sdk.py::test_wait_for_upload_honors_server_polling_advice` | [x] Passed |
+| DUR-106 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_bytes` | [x] Passed |
+| DUR-107 | Core | sdk | `sdk/python/tests/test_client.py::TestClientInit::test_whitespace_api_key_raises` | [x] Passed |
+| DUR-108 | Core | sdk | `sdk/python/tests/test_review_sdk.py::test_image_validation_happens_before_upload` | [x] Passed |
+| DUR-109 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_bytearray` | [x] Passed |
+| DUR-110 | Core | sdk | `sdk/python/tests/test_client.py::TestClientInit::test_trailing_slash_stripped` | [x] Passed |
+| DUR-111 | Core | sdk | `sdk/python/tests/test_review_sdk.py::test_file_listing_uses_continuation_cursor` | [x] Passed |
+| DUR-112 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_path` | [x] Passed |
+| DUR-113 | Core | sdk | `sdk/python/tests/test_client.py::TestClientInit::test_x_api_key_header_set` | [x] Passed |
+| DUR-114 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_str_path` | [x] Passed |
+| DUR-115 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_from_path` | [x] Passed |
+| DUR-116 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_filelike_does_not_consume` | [x] Passed |
+| DUR-117 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_from_bytes` | [x] Passed |
+| DUR-118 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_filelike_at_start` | [x] Passed |
+| DUR-119 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_from_filelike` | [x] Passed |
+| DUR-120 | Core | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_non_seekable_stream_raises_type_error` | [x] Passed |
+| DUR-121 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_file_size_error` | [x] Passed |
+| DUR-122 | Core | sdk | `sdk/python/tests/test_utils.py::TestNormalizeSource::test_bytes_gives_upload_filename` | [x] Passed |
+| DUR-123 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_auth_error_on_401` | [x] Passed |
+| DUR-124 | Core | sdk | `sdk/python/tests/test_utils.py::TestNormalizeSource::test_bytearray` | [x] Passed |
+| DUR-125 | Core | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_server_error_on_500` | [x] Passed |
+| DUR-126 | Edge | authentication | `tests/authentication/test_backup_registration.py::RoomBackupRegistrationTests::test_signup_retry_reuses_primary_after_backup_failure` | [x] Passed |
+| DUR-127 | Edge | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_database_rejects_duplicate_normalized_email` | [x] Passed |
+| DUR-128 | Edge | authentication | `tests/authentication/test_backup_registration.py::RoomBackupRegistrationTests::test_assignment_preserves_disabled_and_additional_destinations` | [x] Passed |
+| DUR-129 | Edge | authentication | `tests/authentication/test_client_contracts.py::ClientSessionContractTests::test_preferences_roundtrip_and_partial_updates` | [x] Passed |
+| DUR-130 | Edge | authentication | `tests/authentication/test_customer_journeys.py::CustomerJourneyTests::test_signup_rejects_malformed_email_without_creating_account` | [x] Passed |
+| DUR-131 | Edge | authentication | `tests/authentication/test_google_auth.py::GoogleAuthJsonViewTests::test_rejects_automatic_email_linking` | [x] Passed |
+| DUR-132 | Edge | authentication | `tests/authentication/test_password_reset.py::PasswordRecoveryTests::test_delivery_failure_does_not_disclose_account_and_json_is_supported` | [x] Passed |
+| DUR-133 | Edge | authentication | `tests/authentication/test_account_regressions.py::AccountRegressionTests::test_expired_session_redirects_to_the_root_login_route` | [x] Passed |
+| DUR-134 | Edge | authentication | `tests/authentication/test_backup_registration.py::RoomBackupRegistrationTests::test_backfill_repairs_only_missing_registrations_and_is_repeatable` | [x] Passed |
+| DUR-135 | Edge | authentication | `tests/authentication/test_client_contracts.py::AuthenticationPageCompatibilityTests::test_missing_build_reports_setup_instead_of_another_frontend` | [x] Passed |
+| DUR-136 | Edge | authentication | `tests/authentication/test_google_auth.py::GoogleAuthJsonViewTests::test_rejects_missing_credential` | [x] Passed |
+| DUR-137 | Edge | files | `tests/files/test_durability_races.py::ReceiptBoundaryTests::test_exact_two_gib_receipt_is_admitted_but_one_byte_over_is_rejected` | [x] Passed |
+| DUR-138 | Edge | files | `tests/files/test_durability_races.py::ReceiptBoundaryTests::test_finalization_ack_survives_unlink_failure_and_cleaner_keeps_job` | [x] Passed |
+| DUR-139 | Edge | files | `tests/files/test_durability_races.py::ReceiptBoundaryTests::test_oversized_chunk_preserves_offset_then_exact_limit_succeeds` | [x] Passed |
+| DUR-140 | Edge | files | `tests/files/test_durability_races.py::ReceiptRaceTests::test_overlapping_writes_commit_one_chunk_and_conflict_reports_new_offset` | [x] Passed |
+| DUR-141 | Edge | files | `tests/files/test_durability_races.py::ReceiptRaceTests::test_parallel_completion_acknowledges_one_job_and_keeps_its_receipt` | [x] Passed |
+| DUR-142 | Edge | files | `tests/files/test_durability_races.py::ReceiptRaceTests::test_simultaneous_receipts_cannot_both_reserve_the_same_account_capacity` | [x] Passed |
+| DUR-143 | Edge | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_idempotency_key_stages_once_and_rejects_different_content` | [x] Passed |
+| DUR-144 | Edge | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_late_resume_and_failed_unlink_leave_cleanup_retryable` | [x] Passed |
+| DUR-145 | Edge | files | `tests/files/test_download.py::DownloadFileTestCase::test_bot_download_forwards_single_byte_range` | [x] Passed |
+| DUR-146 | Edge | files | `tests/files/test_download_ranges.py::ParseByteRangeTests::test_end_is_clamped_to_file_size` | [x] Passed |
+| DUR-147 | Edge | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_delete_via_api_key_forbidden_for_other_user` | [x] Passed |
+| DUR-148 | Edge | files | `tests/files/test_hardening.py::HardeningTests::test_backup_endpoint_rejects_anonymous_request` | [x] Passed |
+| DUR-149 | Edge | files | `tests/files/test_library.py::LibraryTests::test_folders_duplicate_cycles_and_empty_delete` | [x] Passed |
+| DUR-150 | Edge | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_completed_receipt_recovers_existing_job_without_redispatch` | [x] Passed |
+| DUR-151 | Edge | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_duplicate_worker_does_not_upload` | [x] Passed |
+| DUR-152 | Edge | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_request_has_timeout` | [x] Passed |
+| DUR-153 | Edge | files | `tests/files/test_download_ranges.py::ParseByteRangeTests::test_multiple_ranges_are_rejected` | [x] Passed |
+| DUR-154 | Edge | files | `tests/files/test_file_api.py::UploadAndDownloadTests::test_list_returns_only_user_files_and_masks_key` | [x] Passed |
+| DUR-155 | Edge | files | `tests/files/test_hardening.py::HardeningTests::test_cleanup_expired_resumable_upload_removes_partial_bytes` | [x] Passed |
+| DUR-156 | Edge | files | `tests/files/test_library.py::LibraryTests::test_shared_only_live_links_and_no_deleted_files` | [x] Passed |
+| DUR-157 | Edge | files | `tests/files/test_receipt_recovery.py::ReceiptRecoveryTests::test_low_disk_rejects_chunk_without_advancing_offset` | [x] Passed |
+| DUR-158 | Edge | files | `tests/files/test_review_regressions.py::ReviewRegressions::test_failed_job_retry_retains_bytes` | [x] Passed |
+| DUR-159 | Edge | files | `tests/files/test_download.py::DownloadFileTestCase::test_download_with_api_key_permission_denied` | [x] Passed |
+| DUR-160 | Edge | files | `tests/files/test_download_ranges.py::ParseByteRangeTests::test_open_ended_range` | [x] Passed |
+| DUR-161 | Edge | files | `tests/files/test_file_api.py::UploadedFilesPageTests::test_uploaded_files_page_file_without_api_key` | [x] Passed |
+| DUR-162 | Edge | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_attempt_lease_renewal_extends_active_transfer_ownership` | [x] Passed |
+| DUR-163 | Edge | core | `tests/core/test_access.py::AccessPolicyTests::test_api_key_discovery_does_not_inherit_cookie_only_privileges` | [x] Passed |
+| DUR-164 | Edge | core | `tests/core/test_alerts.py::OperationalAlertTests::test_beat_delivers_only_new_occurrences` | [x] Passed |
+| DUR-165 | Edge | core | `tests/core/test_database_backup.py::DatabaseBackupTests::test_tampering_never_publishes_plaintext` | [x] Passed |
+| DUR-166 | Edge | core | `tests/core/test_download_stream.py::TelegramDownloadStreamTests::test_missing_media_fails_before_response_stream_starts` | [x] Passed |
+| DUR-167 | Edge | core | `tests/core/test_email_preflight.py::EmailPreflightTests::test_reports_account_ids_on_pre_migration_schema_without_changing_accounts` | [x] Passed |
+| DUR-168 | Edge | core | `tests/core/test_features.py::FeatureTests::test_disabled_flags_cover_browser_receipts_and_library` | [x] Passed |
+| DUR-169 | Edge | core | `tests/core/test_management_commands.py::MaintenanceCommandTests::test_show_channels_is_read_only` | [x] Passed |
+| DUR-170 | Edge | core | `tests/core/test_recovery.py::RecoveryTests::test_admin_only_after_expiry` | [x] Passed |
+| DUR-171 | Edge | core | `tests/core/test_session_ownership.py::UserClientOwnershipTests::test_owner_permits_configured_parallel_transfers_on_one_client` | [x] Passed |
+| DUR-172 | Edge | core | `tests/core/test_staging.py::FilesystemStagingBackendTests::test_rejects_invalid_keys_and_invalid_chunks` | [x] Passed |
+| DUR-173 | Edge | core | `tests/core/test_telegram_transfers.py::TelegramRoomProvisionTests::test_reuses_provider_channel_after_lost_creation_response` | [x] Passed |
+| DUR-174 | Edge | core | `tests/core/test_upload_operation_models.py::UploadOperationModelTests::test_bot_selection_skips_cooled_down_or_denied_bots_and_claims_capacity` | [x] Passed |
+| DUR-175 | Edge | core | `tests/core/test_access.py::AccessPolicyTests::test_current_user_session_and_alias_are_private_and_read_only` | [x] Passed |
+| DUR-176 | Edge | core | `tests/core/test_alerts.py::OperationalAlertTests::test_duplicate_signal_is_deduplicated_and_counted` | [x] Passed |
+| DUR-177 | Edge | core | `tests/core/test_database_backup.py::DatabaseBackupTests::test_wrong_key_and_existing_output_are_rejected` | [x] Passed |
+| DUR-178 | Edge | core | `tests/core/test_download_stream.py::TelegramDownloadStreamTests::test_startup_timeout_cancels_blocked_provider` | [x] Passed |
+| DUR-179 | Edge | core | `tests/core/test_features.py::FeatureTests::test_disabled_sharing_preserves_owner_access` | [x] Passed |
+| DUR-180 | Edge | core | `tests/core/test_management_commands.py::MaintenanceCommandTests::test_update_channel_targets_selected_room_only` | [x] Passed |
+| DUR-181 | Edge | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_active_run_blocks_duplicate` | [x] Passed |
+| DUR-182 | Edge | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_failed_request_and_health_do_not_count_activity` | [x] Passed |
+| DUR-183 | Edge | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_async_partial_close_records_abort` | [x] Passed |
+| DUR-184 | Edge | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_disabled_still_lists_history_without_queueing` | [x] Passed |
+| DUR-185 | Edge | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_owner_endpoints_reject_commands` | [x] Passed |
+| DUR-186 | Edge | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_partial_close_records_only_emitted_bytes_and_aborted` | [x] Passed |
+| DUR-187 | Edge | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_uncertain_delivery_stays_pending_and_blocks_retry` | [x] Passed |
+| DUR-188 | Edge | operations | `tests/operations/test_platform_metrics.py::OperationsTests::test_partial_coverage_and_empty_history` | [x] Passed |
+| DUR-189 | Edge | operations | `tests/operations/test_streaming.py::StreamMetricsTests::test_range_is_separate_and_missing_length_can_complete` | [x] Passed |
+| DUR-190 | Edge | operations | `tests/operations/test_backups.py::OwnerBackupTests::test_unsupported_method_is_rejected` | [x] Passed |
+| DUR-191 | Edge | sdk | `sdk/python/tests/test_review_sdk.py::test_corrupt_complete_partial_cannot_replace_destination` | [x] Passed |
+| DUR-192 | Edge | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_async_returns_pending_without_polling` | [x] Passed |
+| DUR-193 | Edge | sdk | `sdk/python/tests/test_features.py::test_disabled_upload_is_distinguishable_from_authentication_failure` | [x] Passed |
+| DUR-194 | Edge | sdk | `sdk/python/tests/test_review_sdk.py::test_upload_transport_failure_exposes_key_for_safe_replay` | [x] Passed |
+| DUR-195 | Edge | sdk | `sdk/python/tests/test_utils.py::TestGetFileSize::test_stream_that_claims_to_be_seekable_but_fails` | [x] Passed |
+| DUR-196 | Edge | sdk | `sdk/python/tests/test_client.py::TestUpload::test_upload_timeout_raises` | [x] Passed |
+| DUR-197 | Edge | sdk | `sdk/python/tests/test_review_sdk.py::test_retry_uses_job_endpoint_without_uploading_bytes` | [x] Passed |
+| DUR-198 | Edge | sdk | `sdk/python/tests/test_utils.py::TestNormalizeSource::test_missing_path_raises_value_error` | [x] Passed |
+| DUR-199 | Edge | sdk | `sdk/python/tests/test_client.py::TestDownload::test_download_error_on_failure` | [x] Passed |
+| DUR-200 | Edge | sdk | `sdk/python/tests/test_review_sdk.py::test_wait_timeout_preserves_task_id` | [x] Passed |
+
+
+## Results and fixes
+
+- All 200 planned cases passed on disposable PostgreSQL 16, including all 75 edge cases. The suite recorded four additional passing subtests inside the planned cases.
+- The supplemental SQLite run passed 381 tests. Three PostgreSQL-specific concurrency tests were skipped on SQLite and passed in the PostgreSQL matrix.
+- All 78 frontend tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
+- Two completion requests can pass the same receipt to finalization. A late request now returns the already accepted job if the first request removed the staging file. Once a job is accepted, a failed unlink keeps the receipt eligible for cleanup and leaves the acceptance response intact.
+- Two requests at the same chunk offset produced one committed chunk and one conflict with the authoritative offset. Concurrent reservation against a five-byte account limit admitted one four-byte receipt and rejected the other.
+- The exact 2 GiB receipt was accepted and the 2 GiB plus one byte request was rejected. This check used metadata with an empty receipt file. Separate tests wrote and verified actual 8 MiB browser chunks.
+- The private local environment gained explicit application defaults without changing existing assignments. The example documents the database choice and additional email options. Production will use a fresh database with direct uploads disabled.
+
+Run the matrix from the application root on a disposable PostgreSQL instance by setting `TELESTORE_TEST_POSTGRES_URL` and passing the executable test IDs to pytest. Review the live-provider section separately for deployment evidence.

@@ -1,0 +1,169 @@
+# Self-host TeleStore
+
+Run the API, web app and metadata infrastructure yourself. File contents are stored in your configured Telegram channels; self-hosting TeleStore does not self-host Telegram.
+
+The public developer hub is `/developers/`; this guide is also available at `/docs/?topic=self-host`. SDK integration remains at `/docs/client-library/`.
+
+## Requirements and topology
+
+The reference setup uses Linux, Python 3.11, Node.js 22.12 or later, PostgreSQL, Redis, private durable disk and an HTTPS reverse proxy. Windows works for development. The production Gunicorn and Celery instructions target Linux.
+
+You need a Telegram application API ID/hash, a dedicated Telegram user account and one or more BotFather tokens. Keep the account available for initial code/2FA authorization. Your Telegram account and bots must be able to manage the configured channels.
+
+| Process | Responsibility |
+|---|---|
+| Web/Gunicorn | Django auth/API and built React app |
+| PostgreSQL | Accounts, ownership, file metadata, jobs, events and command audit |
+| Redis | Celery broker/results |
+| Default-queue worker | Bot/default background work and scheduled maintenance |
+| Telegram-session worker | One process owning its Telethon session; threaded transfers |
+| Beat | One scheduler for dispatch, reconciliation, heartbeats and maintenance |
+| HTTPS proxy/static server | TLS, request forwarding and collected `/static/` assets |
+
+Start on one host or use a shared private filesystem for staging. For hosts that cannot share staging paths, configure the existing S3-compatible staging mode; see [upload configuration](UPLOAD_CONFIGURATION_GUIDE.md). The optional Local Bot API gateway is separate software and deployment; hosted Bot API is the default.
+
+## Get a checkout
+
+Clone [mxyptlik/telestore-server](https://github.com/mxyptlik/telestore-server), or your fork. Run the following commands from the new checkout:
+
+```bash
+git clone https://github.com/mxyptlik/telestore-server.git
+cd telestore-server
+python3.11 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+On Windows create the environment with `py -3.11 -m venv .venv`, activate `.venv/Scripts/Activate.ps1`, and use `Copy-Item .env.example .env`. Do not copy local QA settings or credentials into a deployment.
+
+## Configure the environment
+
+Edit `.env` next to manage.py or supply process environment through your service manager. Set a unique SECRET_KEY and real Telegram credentials. `.env.example` is the source configuration reference.
+
+Production example; replace every placeholder:
+
+```env
+DEBUG=False
+ALLOWED_HOSTS=files.example.com
+CSRF_TRUSTED_ORIGINS=https://files.example.com
+SECURE_SSL_REDIRECT=True
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/telestore
+CELERY_BROKER_URL=redis://127.0.0.1:6379/0
+CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/1
+TELEGRAM_SESSION_DIR=/srv/telestore/data/sessions
+UPLOAD_STAGING_BACKEND=filesystem
+UPLOAD_STAGING_DIR=/srv/telestore/data/staging
+UPLOAD_SCRATCH_DIR=/srv/telestore/data/scratch
+UPLOAD_RESUMABLE_DIR=/srv/telestore/data/receipts
+TELEGRAM_SESSION_QUEUE=telegram-session
+TELEGRAM_SESSION_TRANSFER_CONCURRENCY=2
+```
+
+Create the private directories and give only the application/worker user read/write access. Web and workers must access the same configured authoritative staging files. Keep receipts, sessions, database and backup files outside public static roots. URL-encode database password characters. Use a protected Redis service and TLS for remote infrastructure as appropriate to the deployment.
+
+For local HTTP development use DEBUG=True and local hosts/origins. Optional Google sign-in needs matching backend GOOGLE_CLIENT_ID(S) and public frontend VITE_GOOGLE_CLIENT_ID.
+
+## Build and initialize
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+python manage.py migrate
+python manage.py collectstatic --noinput
+python manage.py createsuperuser
+python manage.py sync_bot_from_env
+```
+
+The last command registers the configured bot(s), calling Telegram when needed. The CLI superuser administers `/owner/`; it is not automatically assigned storage-channel membership. Normal storage accounts register through `/auth/signup/`, which assigns/provisions their room and channel. Provision Telegram access before testing signup.
+
+For a fork/public site, copy frontend/.env.example to frontend/.env.local and set VITE_REPOSITORY_URL before building. VITE_ values are public build configuration; never put server credentials there.
+
+## Authorize Telethon before workers
+
+On the session host with the deployment environment, run `python manage.py shell` interactively:
+
+```python
+import asyncio
+from core.telegram_utils import get_user_client, disconnect_client
+
+async def authorize():
+    client = await get_user_client()
+    await disconnect_client(client)
+
+asyncio.run(authorize())
+```
+
+Complete the phone/code and optional Telegram two-step verification in that terminal. This persists the deployment's Telegram session. Do not run two owner processes against that session directory or put session files in a Git repository/image.
+
+## Start each process
+
+Load the same deployment environment and virtualenv in each process. These commands assume default queues and run in the directory containing manage.py:
+
+```bash
+gunicorn TeleStore.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 600
+celery -A TeleStore worker -Q celery -l info -c 2
+celery -A TeleStore worker -Q telegram-session -P threads -c 2 -l info
+celery -A TeleStore beat -l info
+```
+
+Use a service manager to restart them and retain logs; each line is a separate service. Keep the session worker concurrency at or below TELEGRAM_SESSION_TRANSFER_CONCURRENCY. Change -Q if you configure queue names. Run only one Beat scheduler. More than one Telegram-session worker process requires distinct authorized sessions and staging/worker configuration, not a shared session file.
+
+Scale both the worker and sessionworker Procfile process types, and run one Beat process.
+
+## HTTPS and static assets
+
+Terminate TLS at the trusted proxy. Forward application requests to127.0.0.1:8000, preserve Host and set X-Forwarded-Proto to the original scheme. Map `/static/` to the actual STATIC_ROOT populated by collectstatic (`staticfiles/` in this checkout). Configure the proxy request-body ceiling/timeouts for your chosen resumable chunk size. Do not serve private receipt/staging directories.
+
+Django's production settings use secure cookies and HTTPS redirects. Only trust forwarded scheme headers from your proxy; do not expose the application upstream directly to untrusted clients. This project does not install a TLS certificate or a proxy configuration for your domain.
+
+## Container image
+
+```bash
+docker build -t telestore:local .
+# For a fork:
+docker build --build-arg VITE_REPOSITORY_URL=https://github.com/YOUR_ORG/TeleStore -t telestore:local .
+```
+
+The Dockerfile builds frontend and Python dependencies and starts Gunicorn on8000. It does not start PostgreSQL, Redis, workers, Beat or a gateway, and does not perform migrations/collectstatic automatically. Run initialization commands as release tasks. Run worker/Beat commands as separate services from the same image. Provide private persistent volumes and consistent environment; expose static output through your proxy/shared static volume. No Compose deployment is included or implied.
+
+## Validate your deployment
+
+An incomplete room provision can be resumed with `python manage.py resume_room_provision` using the authorized storage session.
+
+The image defaults to PostgreSQL 16 client tools. If your server uses another major version, set `--build-arg POSTGRES_MAJOR=<server-major>` and exercise dump and restore against that version. The image obtains versioned client packages from the PostgreSQL project’s signed Debian repository.
+
+1. Run `python manage.py check --deploy` and resolve findings for your environment.
+2. Sign up a normal account; ensure its storage membership and channels are created.
+3. Upload a small file and wait for authoritative success, then a representative larger file; verify both queues.
+4. Download and compare bytes/hash; exercise HTTP ranges. Test signed sharing, expiry and revocation.
+5. Test metadata search/move/rename/star, Trash and a provider-verified private restore.
+6. Sign in as superuser at `/owner/`; verify queue heartbeats and real metrics. Missing probes remain uncollected.
+7. Configure and rehearse backups/restoration using [backup recovery](BACKUP_RECOVERY.md), then enable any intended schedules/alert destinations.
+
+The local preview fixture and unit tests do not prove provider delivery. See [operations](../../operations/README.md) for metric definitions, coverage, heartbeat scope and remaining collectors.
+
+## Update and roll back
+
+Before applying migrations to an existing deployment, run `python manage.py check_account_emails` against the intended database. It exits with an error and prints the affected account IDs if normalized emails collide. Review ownership privately before correcting the accounts. The check only reads the database, and the migration also stops if collisions remain.
+
+Back up the database/configuration and record the current release. Build assets, run migrations before new traffic, then restart web and both workers plus Beat together. Keep previous assets available during rollout for already-open browser sessions. Follow migration-specific rollback notes; do not unapply organization/telemetry migrations while new processes run. Additive tables can remain if the application release is rolled back.
+
+## Troubleshooting
+
+| Symptom | First check |
+|---|---|
+| Upload received but never stored | Both workers, Beat, queue names, dispatch/job state and shared staging access |
+| Session busy / SQLite lock | Duplicate processes using one Telegram session directory |
+| Signup cannot provision storage | Dedicated account authorization, channel permissions/capacity and bot registration |
+| CSRF403 after changing host | Exact HTTPS CSRF_TRUSTED_ORIGINS, allowed host, cookies and proxy scheme |
+| Missing JS/CSS | Fresh build, collectstatic and `/static/` mapping; retain old hashed assets during release |
+| Restore blocked | Recovery window, retained verified copy and configured retention policy |
+
+Repository contribution workflow: [CONTRIBUTING](../../CONTRIBUTING.md). Existing engineering runbooks remain authoritative for detailed storage and recovery behavior.
+
+## Password recovery
+
+Configure the trusted frontend origin and SMTP sender before enabling recovery. See [password recovery setup](PASSWORD_RECOVERY.md). The local preview uses an in-memory mail backend and sends no email.

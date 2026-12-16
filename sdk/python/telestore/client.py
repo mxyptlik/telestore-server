@@ -1,0 +1,886 @@
+"""
+TeleStore Python client.
+
+The :class:`TeleStoreClient` class is the single entry point for all
+operations against the TeleStore REST API.
+"""
+from __future__ import annotations
+
+import json as _json
+import hashlib
+import re
+import time
+import os
+import tempfile
+import mimetypes
+from uuid import UUID, uuid4
+from contextlib import ExitStack
+from io import BytesIO
+from requests_toolbelt.multipart.encoder import MultipartEncoder
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from typing import IO, Any, Dict, Iterator, List, Optional, Union, cast
+
+import requests
+
+from .exceptions import (
+    AuthenticationError,
+    FeatureDisabledError,
+    DownloadError,
+    FileSizeError,
+    ServerError,
+    UploadError,
+)
+from .models import UploadedFile
+from .utils import detect_mime_type, get_file_size
+
+# 2 GiB — TeleStore's hard upload limit.
+_MAX_FILE_SIZE: int = 2 * 1024 ** 3
+
+# Chunk size used when streaming download responses.
+_DOWNLOAD_CHUNK_SIZE: int = 8192
+
+
+def _origin(url):
+    parsed = urlsplit(url)
+    default_port = {"http": 80, "https": 443}.get(parsed.scheme)
+    return parsed.scheme, parsed.hostname, parsed.port or default_port
+
+
+class _ApiSession(requests.Session):
+    def get_redirect_target(self, response):
+        target = super().get_redirect_target(response)
+        if target and _origin(urljoin(response.url, target)) != _origin(response.url):
+            raise requests.exceptions.InvalidURL("Refusing to redirect an authenticated request to another origin.")
+        return target
+
+
+def _partial_path(destination, url):
+    identity = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return destination.with_name(f".telestore-{identity}-{hashlib.sha256(destination.name.encode()).hexdigest()[:16]}.part")
+
+
+def _content_digest(response):
+    etag = response.headers.get("ETag", "")
+    match = re.fullmatch(r'"(?:sha256-)?([a-fA-F0-9]{64})"', etag)
+    return match.group(1).lower() if match else None
+
+
+def _verify_download(path, expected_hash):
+    hasher = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    if hasher.hexdigest() != expected_hash:
+        raise DownloadError("Downloaded bytes do not match the server content digest.")
+
+
+class TeleStoreClient:
+    """
+    Synchronous HTTP client for the TeleStore file-storage API.
+
+    TeleStore stores files inside Telegram channels and exposes them through
+    a REST API.  API-key requests can upload, list, download, delete, and
+    manage sharing for files they own.  Files are private by default; public
+    browser access must be enabled per file.
+
+    Parameters
+    ----------
+    api_key:
+        Your TeleStore API key.  Generate one at
+        ``https://telestore.onrender.com/api-keys/``.
+    base_url:
+        Root URL of the TeleStore server.  Defaults to the hosted instance at
+        ``https://telestore.onrender.com``.  Trailing slashes are stripped
+        automatically.
+    timeout:
+        Request timeout in seconds.  Defaults to 120 s — large file uploads
+        (>50 MB) route through a slower Telethon path on the server side and
+        need a generous timeout.
+
+    Raises
+    ------
+    :exc:`~telestore.exceptions.AuthenticationError`
+        Immediately, if *api_key* is empty or whitespace-only.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://telestore.onrender.com",
+        timeout: int = 120,
+        poll_interval: float = 2,
+        upload_wait_timeout: Optional[float] = 600,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise AuthenticationError(
+                "api_key must be a non-empty string. "
+                "Generate one at https://telestore.onrender.com/api-keys/"
+            )
+
+        self._api_key = api_key
+        self.base_url: str = base_url.rstrip("/")
+        self.timeout: int = timeout
+        self.poll_interval = poll_interval
+        self.upload_wait_timeout = upload_wait_timeout
+
+        self._session = _ApiSession()
+        self._session.headers.update({"x-api-key": self._api_key})
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _raise_for_response(self, response: requests.Response, error_class: type) -> None:
+        """
+        Inspect *response* and raise an appropriate exception if it indicates
+        a failure.  Should be called after every API request.
+
+        Parameters
+        ----------
+        response:
+            The :class:`requests.Response` to inspect.
+        error_class:
+            The exception class to raise for generic/non-status errors
+            (e.g. :exc:`~telestore.exceptions.UploadError`).
+        """
+        if response.status_code == 403:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            if isinstance(payload, dict) and payload.get('code') == 'feature_disabled':
+                raise FeatureDisabledError(
+                    payload.get('error') or 'Feature disabled', feature=payload.get('feature'))
+        if response.status_code == 401:
+            raise AuthenticationError(
+                "Request rejected: invalid or missing API key (HTTP 401)."
+            )
+
+        if response.status_code == 404:
+            from .exceptions import FileNotFoundError as _FNF  # local import avoids shadowing built-in
+            request_url = getattr(getattr(response, "request", None), "url", "unknown URL")
+            raise _FNF(
+                f"The requested resource at {request_url} was not found on the TeleStore server (HTTP 404)."
+            )
+
+        if response.status_code >= 500:
+            try:
+                payload = response.json()
+                detail = payload.get("error") or payload.get("detail") or response.text
+            except Exception:
+                detail = response.text or "(no message)"
+            raise ServerError(
+                f"TeleStore server error (HTTP {response.status_code}): {detail}"
+            )
+
+        if not response.ok:
+            # Try to extract a message from the JSON error body.
+            try:
+                payload = response.json()
+                msg = payload.get("error") or payload.get("detail") or response.text
+            except Exception:
+                msg = response.text or f"HTTP {response.status_code}"
+            raise error_class(msg)
+
+    # ------------------------------------------------------------------
+    # Core methods
+    # ------------------------------------------------------------------
+
+    def _build_uploaded_file(self, payload: Dict[str, Any], filename: str, size: int, mime: str) -> UploadedFile:
+        return UploadedFile(
+            file_id=payload["file_id"],
+            view_url=payload["view_url"],
+            download_url=payload["download_url"],
+            original_filename=payload.get("original_filename") or filename,
+            size_bytes=int(payload.get("size_bytes") or size),
+            mime_type=payload.get("mime_type") or mime,
+        )
+
+    def _post_upload(self, source, filename, *, asynchronous=False, require_image=False, idempotency_key=None):
+        try:
+            key = str(uuid4() if idempotency_key is None else UUID(idempotency_key))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise UploadError('The upload key must be a UUID string.') from exc
+        size = get_file_size(source)
+        if size > _MAX_FILE_SIZE:
+            raise FileSizeError("File exceeds the maximum allowed size (2 GiB).")
+        with ExitStack() as resources:
+            if isinstance(source, (str, Path)):
+                stream = resources.enter_context(open(source, 'rb'))
+                derived_name = Path(source).name
+            elif isinstance(source, (bytes, bytearray)):
+                stream = resources.enter_context(BytesIO(source))
+                derived_name = 'upload'
+            else:
+                stream = source
+                original_position = stream.tell()
+                resources.callback(stream.seek, original_position)
+                derived_name = Path(str(getattr(source, 'name', 'upload'))).name
+            stream.seek(0)
+            sample = stream.read(2048)
+            stream.seek(0)
+            effective_filename = filename or derived_name
+            mime = detect_mime_type(sample)
+            if mime == 'application/octet-stream':
+                mime = mimetypes.guess_type(effective_filename)[0] or mime
+            if require_image and not mime.startswith('image/'):
+                raise UploadError(f"Expected an image but detected MIME type {mime!r}.")
+            body = MultipartEncoder(fields={'file': (effective_filename, stream, mime)})
+            try:
+                response = self._session.post(
+                    f'{self.base_url}/files/upload/', data=body,
+                    headers={'Content-Type': body.content_type, 'Idempotency-Key': key},
+                    params={'async': 'true'} if asynchronous else None,
+                    timeout=self.timeout)
+            except requests.RequestException as exc:
+                raise UploadError('Upload request failed. Retry with the same upload key.',
+                                  idempotency_key=key) from exc
+            try:
+                try:
+                    self._raise_for_response(response, UploadError)
+                except ServerError as exc:
+                    exc.idempotency_key = key
+                    raise
+                return response.json(), size, effective_filename, mime
+            finally:
+                response.close()
+
+    def _wait_for_upload(self, task_id: str, filename: str, size: int, mime: str) -> UploadedFile:
+        started_at = time.monotonic()
+        while True:
+            if self.upload_wait_timeout is not None and time.monotonic() - started_at >= self.upload_wait_timeout:
+                raise UploadError(f"Upload did not finish within {self.upload_wait_timeout} seconds.", task_id=task_id)
+
+            try:
+                status = self.get_upload_status(task_id)
+            except (UploadError, ServerError, AuthenticationError, requests.RequestException) as exc:
+                raise UploadError("Could not check the accepted upload. Resume using its task ID.", task_id=task_id) from exc
+            if status.get("status") == "success":
+                return self._build_uploaded_file(status, filename, size, mime)
+            if status.get('requires_review') or status.get('phase') == 'review_required':
+                raise UploadError("The storage outcome requires review before any retry.",
+                                  task_id=task_id, upload_id=status.get('upload_id'))
+            if status.get("status") == "failed":
+                raise UploadError(status.get("error") or "Upload processing failed.",
+                                  task_id=task_id, upload_id=status.get('upload_id'))
+
+            try:
+                server_delay = float(status.get('next_poll_after_seconds', 0))
+            except (TypeError, ValueError):
+                server_delay = 0
+            time.sleep(max(self.poll_interval, server_delay))
+
+    def upload(
+        self,
+        source: Union[str, Path, bytes, IO[bytes]],
+        filename: Optional[str] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> UploadedFile:
+        """
+        Upload a file to TeleStore.
+
+        *source* may be:
+
+        * A **filesystem path** (``str`` or :class:`pathlib.Path`)
+        * Raw **bytes**
+        * A **file-like object** (anything with a ``.read()`` method)
+
+        Parameters
+        ----------
+        source:
+            The content to upload.
+        filename:
+            Override the filename sent to TeleStore.  When omitted the name
+            is derived from the path or the ``name`` attribute of the
+            file-like object.  Falls back to ``"upload"`` if neither is
+            available.
+        idempotency_key:
+            Optional UUID string for replaying an interrupted request with the
+            same key, filename and bytes. Current servers return the original
+            job for a matching replay.
+
+        Returns
+        -------
+        UploadedFile
+            Metadata returned by TeleStore plus locally detected ``mime_type``
+            and ``size_bytes``.
+
+        Raises
+        ------
+        :exc:`~telestore.exceptions.FileSizeError`
+            If the source exceeds 2 GiB.
+        :exc:`~telestore.exceptions.AuthenticationError`
+            If the API key is rejected (HTTP 401).
+        :exc:`~telestore.exceptions.UploadError`
+            For any other upload failure.
+        """
+        payload, size, effective_filename, mime = self._post_upload(source, filename, idempotency_key=idempotency_key)
+        if payload.get("status") == "pending" and payload.get("task_id"):
+            return self._wait_for_upload(payload["task_id"], effective_filename, size, mime)
+        return self._build_uploaded_file(payload, effective_filename, size, mime)
+
+    def upload_async(
+        self,
+        source: Union[str, Path, bytes, IO[bytes]],
+        filename: Optional[str] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Stage a file and return the pending upload job without polling."""
+        payload, _size, _name, _mime = self._post_upload(
+            source, filename, asynchronous=True, idempotency_key=idempotency_key,
+        )
+        return cast(Dict[str, Any], payload)
+
+    def get_upload_status(self, task_id: str) -> Dict[str, Any]:
+        """Return current status for a pending upload task."""
+        return self._get_upload_status(f"{self.base_url}/files/upload/status/{task_id}/")
+
+    def get_upload_request_status(self, idempotency_key: str) -> Dict[str, Any]:
+        """Find an accepted upload by its request key without resending bytes."""
+        try:
+            key = UUID(idempotency_key)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise UploadError('The upload key must be a UUID string.') from exc
+        return self._get_upload_status(f'{self.base_url}/files/upload/requests/{key}/')
+
+    def _get_upload_status(self, url: str) -> Dict[str, Any]:
+        try:
+            response = self._session.get(url, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise UploadError(f"Upload status request failed: {exc}") from exc
+
+        try:
+            self._raise_for_response(response, UploadError)
+            return cast(Dict[str, Any], response.json())
+        finally:
+            response.close()
+
+    def retry_upload(self, upload_id: int) -> Dict[str, Any]:
+        """Retry a failed staged job without resending bytes; active jobs return 409."""
+        try:
+            response = self._session.post(
+                f'{self.base_url}/files/upload/retry/{upload_id}/', timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise UploadError('Unable to request upload retry.', upload_id=upload_id) from exc
+        try:
+            self._raise_for_response(response, UploadError)
+            return cast(Dict[str, Any], response.json())
+        finally:
+            response.close()
+
+    def wait_for_upload(self, task_id: str) -> UploadedFile:
+        """Resume waiting for a known task without uploading the file again."""
+        return self._wait_for_upload(task_id, 'upload', 0, 'application/octet-stream')
+
+    def close(self) -> None:
+        self._session.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+
+    def download(
+        self,
+        file_id: str,
+        destination: Optional[Union[str, Path]] = None,
+        *,
+        resume: bool = False,
+    ) -> Union[bytes, Path]:
+        """
+        Download a file from TeleStore.
+
+        Pass a destination to stream with bounded memory. Returning bytes
+        requires enough memory for the full file.
+
+        Parameters
+        ----------
+        file_id:
+            The opaque file identifier returned by :meth:`upload`.
+        destination:
+            Optional filesystem path.  When provided the downloaded bytes are
+            written to this location and the resolved :class:`~pathlib.Path`
+            is returned.  When omitted the raw ``bytes`` are returned.
+        resume:
+            Continue from an identity-scoped partial when a content digest is available. This requires
+            a destination path and retains partial bytes after interruption.
+
+        Returns
+        -------
+        bytes or Path
+            Raw bytes when *destination* is ``None``; the destination
+            :class:`~pathlib.Path` otherwise.
+
+        Raises
+        ------
+        :exc:`~telestore.exceptions.DownloadError`
+            If the server returns a non-200 response or the connection fails.
+        """
+        url = f"{self.base_url}/files/download/{file_id}/"
+        if resume and destination is None:
+            raise ValueError("resume=True requires a destination path")
+
+        dest_path = Path(destination) if destination is not None else None
+        partial_path = None
+        offset = 0
+        headers = None
+        if dest_path is not None and resume:
+            partial_path = _partial_path(dest_path, url)
+            if partial_path.exists():
+                offset = partial_path.stat().st_size
+                if offset:
+                    headers = {"Range": f"bytes={offset}-"}
+
+        try:
+            request_kwargs = {"stream": True, "timeout": self.timeout}
+            if headers:
+                request_kwargs["headers"] = headers
+            response = self._session.get(url, **request_kwargs)
+        except requests.RequestException as exc:
+            raise DownloadError(f"Download request failed: {exc}") from exc
+
+        staged_path = None
+        try:
+            if offset and response.status_code in (206, 416) and not _content_digest(response):
+                # Older servers do not expose a verifiable representation.
+                response.close()
+                response = self._session.get(url, stream=True, timeout=self.timeout)
+                offset = 0
+            if (
+                offset
+                and response.status_code == 416
+                and response.headers.get("Content-Range") == f"bytes */{offset}"
+                and partial_path is not None
+                and dest_path is not None
+            ):
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    _verify_download(partial_path, _content_digest(response))
+                except DownloadError:
+                    partial_path.unlink()
+                    raise
+                os.replace(partial_path, dest_path)
+                return dest_path
+            self._raise_for_response(response, DownloadError)
+            if response.status_code != 200 and not (offset and response.status_code == 206):
+                raise DownloadError("Unexpected download response.")
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                append = False
+                expected_total = None
+                if offset and response.status_code == 206:
+                    content_range = response.headers.get("Content-Range", "")
+                    prefix = f"bytes {offset}-"
+                    if not content_range.startswith(prefix) or "/" not in content_range:
+                        raise DownloadError("Server returned an invalid resume range.")
+                    try:
+                        expected_total = int(content_range.rsplit("/", 1)[1])
+                    except ValueError as exc:
+                        raise DownloadError("Server returned an invalid resume range.") from exc
+                    append = True
+                elif offset and response.status_code == 200:
+                    offset = 0
+
+                if resume:
+                    staged_path = str(partial_path)
+                    mode = "ab" if append else "wb"
+                    fh_context = open(staged_path, mode)
+                else:
+                    fh_context = tempfile.NamedTemporaryFile(dir=dest_path.parent, delete=False)
+
+                with fh_context as fh:
+                    staged_path = fh.name
+                    for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                        if chunk:
+                            fh.write(chunk)
+                actual_size = os.path.getsize(staged_path)
+                if expected_total is None:
+                    content_length = response.headers.get("Content-Length")
+                    if content_length and content_length.isdigit():
+                        expected_total = offset + int(content_length)
+                if expected_total is not None and actual_size != expected_total:
+                    raise DownloadError(
+                        f"Download ended at {actual_size} bytes; expected {expected_total}."
+                    )
+                digest = _content_digest(response)
+                if digest:
+                    try:
+                        _verify_download(staged_path, digest)
+                    except DownloadError:
+                        if resume:
+                            os.unlink(staged_path)
+                        raise
+                os.replace(staged_path, dest_path)
+                staged_path = None
+                return dest_path
+            with BytesIO() as buffer:
+                for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                    buffer.write(chunk)
+                return buffer.getvalue()
+        except (requests.RequestException, OSError) as exc:
+            raise DownloadError('Download interrupted; destination was not replaced.') from exc
+        finally:
+            response.close()
+            if staged_path is not None and not resume:
+                os.unlink(staged_path)
+
+    def get_url(self, file_id: str, mode: str = "view") -> str:
+        """
+        Return the direct URL for a TeleStore file **without** making a
+        network request.
+
+        Private files require an owning session or ``x-api-key`` request to
+        use this URL.  Use :meth:`share` when you need an anonymous public URL.
+
+        Parameters
+        ----------
+        file_id:
+            The opaque file identifier returned by :meth:`upload`.
+        mode:
+            Either ``"view"`` (inline) or ``"download"`` (attachment).
+
+        Returns
+        -------
+        str
+            The fully qualified URL.
+
+        Raises
+        ------
+        ValueError
+            If *mode* is not ``"view"`` or ``"download"``.
+        """
+        if mode == "view":
+            return f"{self.base_url}/files/view/{file_id}/"
+        if mode == "download":
+            return f"{self.base_url}/files/download/{file_id}/"
+        raise ValueError(
+            f"Invalid mode {mode!r}. Expected 'view' or 'download'."
+        )
+
+    def share(
+        self,
+        file_id: str,
+        expires_in_seconds: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Enable public sharing for a file and return share metadata.
+
+        When ``expires_in_seconds`` is provided, TeleStore returns signed
+        expiring view/download URLs.  When omitted, the direct public URLs stay
+        available until sharing is revoked.
+        """
+        url = f"{self.base_url}/files/share/{file_id}/"
+        payload: Dict[str, Any] = {"is_public": True}
+        if expires_in_seconds is not None:
+            payload["expires_in_seconds"] = expires_in_seconds
+
+        try:
+            response = self._session.post(url, json=payload, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise UploadError(f"Share request failed: {exc}") from exc
+
+        self._raise_for_response(response, UploadError)
+        return cast(Dict[str, Any], response.json())
+
+    def make_private(self, file_id: str) -> Dict[str, Any]:
+        """Disable public sharing for a file."""
+        url = f"{self.base_url}/files/share/{file_id}/"
+
+        try:
+            response = self._session.post(url, json={"is_public": False}, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise UploadError(f"Share update request failed: {exc}") from exc
+
+        self._raise_for_response(response, UploadError)
+        return cast(Dict[str, Any], response.json())
+
+    def _recovery_request(self, method, path, **kwargs):
+        try:
+            response = self._session.request(method, f'{self.base_url}{path}', timeout=self.timeout, **kwargs)
+        except requests.RequestException as exc:
+            raise UploadError('Recovery request failed; inspect file status before retrying.') from exc
+        try:
+            self._raise_for_response(response, UploadError)
+            return response.json()
+        finally:
+            response.close()
+
+    def list_trash(self, after=None) -> Dict[str, Any]:
+        """Return a page of deleted files and next_cursor; no raw backup access."""
+        return self._recovery_request('GET', '/files/trash/', params={'after': after} if after is not None else None)
+
+    def restore(self, file_id: str) -> Dict[str, Any]:
+        """Restore privately within the recovery window; staff required after expiry."""
+        return self._recovery_request('POST', f'/files/restore/{file_id}/')
+
+    def list_replicas(self, file_id: str) -> Dict[str, Any]:
+        """List owner-visible replica status without Telegram credentials or invite links."""
+        return self._recovery_request('GET', f'/files/replicas/{file_id}/')
+
+    def permanently_delete(self, file_id: str) -> Dict[str, Any]:
+        """Erase an expired owned file when retention permits; audit records remain."""
+        return self._recovery_request('DELETE', f'/files/purge/{file_id}/')
+
+    def delete_replica(self, file_id: str, replica_id: int) -> Dict[str, Any]:
+        """Suppress an extra replica; server protects a verified surviving copy."""
+        return self._recovery_request('DELETE', f'/files/replicas/{file_id}/{replica_id}/')
+
+    def delete(self, file_id: str) -> None:
+        """Delete a file by ``file_id`` using the API-key protected endpoint.
+
+        Raises
+        ------
+        AuthenticationError
+            If the API key is invalid (HTTP 401).
+        FileNotFoundError
+            If the file does not exist (HTTP 404).
+        UploadError
+            For other client errors (4xx).
+        ServerError
+            For server-side failures (5xx).
+        """
+        url = f"{self.base_url}/files/delete/{file_id}/"
+
+        try:
+            response = self._session.delete(url, timeout=self.timeout)
+        except requests.RequestException as exc:
+            from .exceptions import UploadError
+            raise UploadError(f"Delete request failed: {exc}") from exc
+
+        from .exceptions import UploadError as _UploadError
+        self._raise_for_response(response, _UploadError)
+        # No payload expected on success.
+
+    def list_files(self, ids_only: bool = False) -> Union[List[Dict[str, Any]], List[str]]:
+        """Return metadata for every file owned by the authenticated user.
+
+        Parameters
+        ----------
+        ids_only:
+            When ``True`` only the ``file_id`` values are returned.  Defaults
+            to ``False`` which yields the raw JSON dictionaries provided by
+            the TeleStore API (including filename, size, URLs, etc.).
+
+        Returns
+        -------
+        list
+            Either a list of dictionaries (full metadata) or a list of
+            ``file_id`` strings when *ids_only* is ``True``.
+
+        Raises
+        ------
+        AuthenticationError
+            If the API key is invalid (HTTP 401).
+        UploadError
+            For other client errors (4xx).
+        ServerError
+            For server-side failures (5xx).
+        """
+        if ids_only:
+            return [item["file_id"] for item in self.iter_files()]
+        return list(self.iter_files())
+
+    def iter_files(self, page_size: int = 100) -> Iterator[Dict[str, Any]]:
+        """Iterate files a page at a time. Older servers return one complete page."""
+        if not 1 <= page_size <= 100:
+            raise ValueError("page_size must be between 1 and 100")
+        params = {"limit": page_size}
+        while True:
+            try:
+                response = self._session.get(f"{self.base_url}/files/list/", params=params, timeout=self.timeout)
+            except requests.RequestException as exc:
+                raise UploadError("File listing failed.") from exc
+            try:
+                self._raise_for_response(response, UploadError)
+                payload = response.json()
+            finally:
+                response.close()
+            yield from payload["files"]
+            cursor = payload.get("next_cursor")
+            if cursor is None:
+                break
+            if not cursor or cursor == params.get("cursor"):
+                raise UploadError("Invalid file listing cursor.")
+            params = {"limit": page_size, "cursor": cursor}
+
+    def list_file_ids(self) -> List[str]:
+        """Convenience wrapper that returns only ``file_id`` strings.
+
+        Equivalent to calling :meth:`list_files` with ``ids_only=True``
+        but with a narrower return type for easier consumption.
+        """
+
+        return cast(List[str], self.list_files(ids_only=True))
+
+    def url_upload(
+        self,
+        url: str,
+        filename: Optional[str] = None,
+    ) -> UploadedFile:
+        """
+        Download content from an arbitrary URL and upload it to TeleStore.
+
+        Useful for mirroring publicly accessible files without saving them to
+        disk first.
+
+        Parameters
+        ----------
+        url:
+            The URL to fetch.
+        filename:
+            Override the filename used when uploading to TeleStore.  When
+            omitted the last path segment of *url* is used, falling back to
+            ``"upload"``.
+
+        Returns
+        -------
+        UploadedFile
+            Metadata for the uploaded file.
+
+        Raises
+        ------
+        :exc:`~telestore.exceptions.UploadError`
+            If the remote URL cannot be fetched or the upload fails.
+        """
+        if filename is None:
+            filename = url.split('?')[0].rstrip('/').split('/')[-1] or 'upload'
+        try:
+            with requests.get(url, timeout=self.timeout, stream=True) as remote:
+                remote.raise_for_status()
+                with tempfile.TemporaryFile() as staged:
+                    total = 0
+                    for chunk in remote.iter_content(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                        total += len(chunk)
+                        if total > _MAX_FILE_SIZE:
+                            raise FileSizeError('Remote content exceeds 2 GiB.')
+                        staged.write(chunk)
+                    staged.seek(0)
+                    return self.upload(staged, filename=filename)
+        except requests.RequestException as exc:
+            raise UploadError('Failed to fetch remote content.') from exc
+
+    # ------------------------------------------------------------------
+    # Convenience wrappers
+    # ------------------------------------------------------------------
+
+    def upload_image(
+        self,
+        source: Union[str, Path, bytes, IO[bytes]],
+        filename: Optional[str] = None,
+    ) -> UploadedFile:
+        """
+        Upload an image file and validate its MIME type.
+
+        Behaves identically to :meth:`upload` but raises
+        :exc:`~telestore.exceptions.UploadError` if the detected MIME type
+        does not begin with ``"image/"``.
+
+        Parameters
+        ----------
+        source:
+            The image content (path, bytes, or file-like object).
+        filename:
+            Optional filename override.
+
+        Returns
+        -------
+        UploadedFile
+
+        Raises
+        ------
+        :exc:`~telestore.exceptions.UploadError`
+            If the content is not detected as an image.
+        """
+        payload, size, name, mime = self._post_upload(source, filename, require_image=True)
+        if payload.get('status') == 'pending' and payload.get('task_id'):
+            return self._wait_for_upload(payload['task_id'], name, size, mime)
+        return self._build_uploaded_file(payload, name, size, mime)
+
+    def upload_text(
+        self,
+        text: str,
+        filename: str = "file.txt",
+        encoding: str = "utf-8",
+    ) -> UploadedFile:
+        """
+        Encode a string and upload it as a plain-text file.
+
+        Parameters
+        ----------
+        text:
+            The string content to upload.
+        filename:
+            Filename to use on TeleStore.  Defaults to ``"file.txt"``.
+        encoding:
+            Character encoding used to convert the string to bytes.
+            Defaults to ``"utf-8"``.
+
+        Returns
+        -------
+        UploadedFile
+        """
+        content = text.encode(encoding)
+        return self.upload(content, filename=filename)
+
+    def upload_json(
+        self,
+        data: Dict,
+        filename: str = "data.json",
+    ) -> UploadedFile:
+        """
+        Serialise a dictionary to JSON and upload it to TeleStore.
+
+        Parameters
+        ----------
+        data:
+            A JSON-serialisable dictionary.
+        filename:
+            Filename to use on TeleStore.  Defaults to ``"data.json"``.
+
+        Returns
+        -------
+        UploadedFile
+        """
+        content = _json.dumps(data, ensure_ascii=False).encode("utf-8")
+        return self.upload(content, filename=filename)
+
+    def download_text(
+        self,
+        file_id: str,
+        encoding: str = "utf-8",
+    ) -> str:
+        """
+        Download a file and decode its contents as a string.
+
+        Parameters
+        ----------
+        file_id:
+            The opaque file identifier returned by :meth:`upload`.
+        encoding:
+            Character encoding to use when decoding.  Defaults to ``"utf-8"``.
+
+        Returns
+        -------
+        str
+        """
+        raw: bytes = self.download(file_id)  # type: ignore[assignment]
+        return raw.decode(encoding)
+
+    def download_json(self, file_id: str) -> Dict:
+        """
+        Download a file and parse its contents as JSON.
+
+        Parameters
+        ----------
+        file_id:
+            The opaque file identifier returned by :meth:`upload`.
+
+        Returns
+        -------
+        dict
+        """
+        raw: bytes = self.download(file_id)  # type: ignore[assignment]
+        return _json.loads(raw)

@@ -1,0 +1,29 @@
+.recycle { max-width: 1200px; margin: 0 auto; color: var(--text); }
+.recycle-header, .recycle-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.recycle-header h1 { font-size: 30px; margin: 0 0 8px; }
+.recycle-header p, .recycle-toolbar, .recycle-size, .recycle-deadline { color: var(--text-muted); font-size: 13px; }
+.recycle button, .recycle summary, .recycle-empty a { cursor: pointer; }
+.recycle button:disabled { opacity: .45; cursor: not-allowed; }
+.recycle button:focus-visible, .recycle summary:focus-visible, .recycle a:focus-visible, .recycle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.recycle-icon { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--glass-border); border-radius: 6px; background: var(--bg-3); flex-shrink: 0; }
+.recycle-toolbar { border-block: 1px solid var(--glass-border); margin: 24px 0; padding: 14px 0; flex-wrap: wrap; }
+.recycle-search { display: flex; align-items: center; gap: 10px; width: 270px; max-width: 100%; background: var(--bg-2); border: 1px solid var(--glass-border); border-radius: 6px; padding: 10px 12px; }
+.recycle-search input { width: 100%; min-width: 0; border: 0; background: transparent; font-size: 13px; }
+.recycle-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; padding: 0; list-style: none; }
+.recycle-file { position: relative; min-width: 0; border: 1px solid var(--glass-border); border-radius: 8px; background: var(--bg-2); padding: 28px 16px 16px; text-align: center; }
+.recycle-file:hover { border-color: var(--glass-border-hover); background: var(--bg-3); }
+.recycle-file-icon { height: 99px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: #83b8ec; }
+.recycle-file-icon.image { color: #72c9a1; }.recycle-file-icon.archive { color: #e6ba68; }.recycle-file-icon.other { color: #aeb2ba; }
+.recycle-file-icon span { font: 10px var(--font-mono); text-transform: uppercase; }
+.recycle-file h2 { font: 500 14px/1.5 var(--font-sans); overflow-wrap: anywhere; margin: 15px 0 6px; min-height: 42px; }
+.recycle-size { margin-bottom: 10px; }.recycle-deadline { font-size: 11px; line-height: 1.5; min-height: 34px; overflow-wrap: anywhere; }
+.recycle-restore, .recycle-more, .recycle-empty a, .recycle-empty button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 12px; border: 1px solid var(--glass-border); border-radius: 5px; background: var(--bg-3); font-size: 12px; }
+.recycle-restore { width: 100%; margin-top: 12px; }.recycle-more { margin-top: 24px; }
+.recycle-menu { position: absolute; right: 7px; top: 7px; text-align: left; }.recycle-menu[open] { z-index: 5; }
+.recycle-menu summary { list-style: none; padding: 5px; border-radius: 4px; }.recycle-menu summary::-webkit-details-marker { display: none; }
+.recycle-menu-content { position: absolute; right: 0; top: 32px; width: 200px; padding: 10px; background: var(--bg-3); border: 1px solid var(--glass-border-hover); border-radius: 6px; box-shadow: 0 8px 24px #0008; }
+.recycle-menu-content button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 9px 3px; text-align: left; font-size: 12px; }
+.recycle-menu-content p { color: var(--text-muted); font-size: 11px; line-height: 1.5; margin: 8px 0; }
+.recycle-empty { min-height: 330px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; color: var(--text-muted); }.recycle-empty h2 { color: var(--text); font-size: 20px; }.recycle-empty p { font-size: 14px; }
+.recycle-notice { color: var(--green); margin-bottom: 18px; font-size: 13px; }.recycle-error { color: var(--red); margin-bottom: 18px; }
+@media (max-width: 480px) { .recycle-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }.recycle-file { padding-inline: 10px; }.recycle-menu-content { width: 170px; }.recycle-file:nth-child(odd) .recycle-menu-content { right: auto; left: -100px; }.recycle-search { width: 100%; } }

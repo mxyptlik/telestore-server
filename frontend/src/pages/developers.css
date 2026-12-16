@@ -1,0 +1,50 @@
+.ts-developers {
+  --ts-paper: #fff;
+  --ts-line: #dce3d6;
+  --ts-green: #234f3c;
+  color-scheme: light;
+}
+.dev-main { max-width: 1320px; margin: 0 auto; padding: 0 6%; }
+.dev-intro { display: grid; grid-template-columns: 1.1fr 1fr; align-items: center; gap: 8%; padding: 95px 0 90px; }
+.dev-intro h1 { font-size: clamp(58px, 6.5vw, 92px); line-height: .98; font-weight: 550; letter-spacing: -.04em; margin: 0 0 29px; text-wrap: balance; }
+.dev-intro h1 span { color: #416541; }
+.dev-intro>div>p { font-size: 16px; line-height: 1.8; color: #58675a; max-width: 40ch; margin-bottom: 30px; }
+.dev-actions { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
+.dev-text-link,.dev-paths article>a,.dev-community a { display: inline-flex; align-items: center; gap: 9px; font-size: 13px; min-height: 44px; }
+.dev-stack { margin: 0; transform: rotate(2deg); background: #e7eddf; border: 1px solid #9dae93; border-radius: 10px; overflow: hidden; box-shadow: 0 20px 45px #27462a16; }
+.dev-stack figcaption { display: flex; justify-content: space-between; gap: 15px; padding: 13px 18px; border-bottom: 1px solid #bbc9ae; font: 11px 'Geist Mono', monospace; background: #d9e4ca; }
+.dev-stack figcaption>span:first-child { display: flex; align-items: center; gap: 9px; }
+.dev-stack-body { padding: 16px 25px; }
+.dev-stack-body>div { display: flex; flex-direction: column; gap: 7px; padding: 18px 0; border-bottom: 1px solid #cbd5c0; }
+.dev-stack-body>div:last-child { border: 0; }
+.dev-stack-body span { font-size: 11px; color: #5d6c52; }
+.dev-stack-body strong { font-size: 18px; font-weight: 500; letter-spacing: -.02em; }
+.dev-stack>p { margin: 0; padding: 15px 25px; font: 10px 'Geist Mono', monospace; border-top: 1px solid #bbc9ae; color: #56644b; }
+.dev-paths { border-top: 1px solid var(--ts-line); }
+.dev-paths article { display: grid; grid-template-columns: 30px minmax(0, 1fr) 180px; gap: 25px; align-items: center; padding: 38px 0; border-bottom: 1px solid var(--ts-line); }
+.dev-paths article>svg { color: #58794b; }
+.dev-paths h2 { font-size: 26px; font-weight: 550; line-height: 1.2; letter-spacing: -.03em; margin: 0 0 9px; }
+.dev-paths p { font-size: 14px; color: #60705c; line-height: 1.7; margin: 0; max-width: 55ch; }
+.dev-paths article>a { justify-self: end; color: #234f3c; }
+.dev-community { padding: 70px 0 85px; display: flex; justify-content: space-between; align-items: start; gap: 35px; }
+.dev-community h2 { margin: 0; max-width: 12ch; font-size: 40px; line-height: 1.1; font-weight: 500; letter-spacing: -.035em; }
+.dev-community>div { display: flex; flex-direction: column; gap: 6px; }
+.dev-community a:hover,.dev-paths article>a:hover,.dev-text-link:hover { text-decoration: underline; }
+@media(max-width: 850px) {
+  .dev-intro { gap: 35px; padding: 65px 0; }
+  .dev-intro h1 { font-size: 65px; }
+  .dev-paths article { grid-template-columns: 26px minmax(0,1fr); gap: 18px; }
+  .dev-paths article>a { grid-column: 2; justify-self: start; }
+}
+@media(max-width: 600px) {
+  .dev-main { padding: 0 23px; }
+  .dev-intro { grid-template-columns: 1fr; padding: 45px 0 55px; gap: 45px; }
+  .dev-intro h1 { font-size: 64px; }
+  .dev-intro>div>p { font-size: 14px; }
+  .dev-actions { gap: 10px 20px; }
+  .dev-stack { transform: none; }
+  .dev-stack-body { padding: 10px 22px; }
+  .dev-paths h2 { font-size: 24px; }
+  .dev-community { flex-direction: column; padding: 48px 0; gap: 25px; }
+  .dev-community h2 { font-size: 36px; }
+}

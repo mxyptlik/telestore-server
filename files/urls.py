@@ -1,0 +1,55 @@
+from django.urls import path
+from core.views import serve_react_app
+from . import recovery_views, library_views
+
+from .views import (
+    upload_file_view,
+    upload_file_session_view,
+    create_resumable_upload,
+    resumable_upload_chunk,
+    complete_resumable_upload,
+    view_file,
+    download_file,
+    delete_file,
+    delete_file_api,
+    update_file_sharing,
+    backup_dining_rooms,
+    list_files_api,
+    uploaded_files_page_json,
+    check_upload_status,
+    check_upload_job_status,
+    check_upload_request_status,
+    retry_upload,
+)
+
+urlpatterns = [
+    path('library/', library_views.library, name='file_library'),
+    path('folders/', library_views.folders, name='file_folders'),
+    path('folders/<uuid:folder_id>/', library_views.folder_detail, name='file_folder_detail'),
+    path('metadata/<str:file_id>/', library_views.metadata, name='file_metadata'),
+    path('trash/', recovery_views.trash, name='file_trash'),
+    path('purge/<str:file_id>/', recovery_views.permanently_delete_file, name='permanently_delete_file'),
+    path('restore/<str:file_id>/', recovery_views.restore_file, name='restore_file'),
+    path('replicas/<str:file_id>/', recovery_views.replicas, name='file_replicas'),
+    path('replicas/<str:file_id>/<int:replica_id>/', recovery_views.delete_replica, name='delete_replica'),
+    path('backup/status/<uuid:run_id>/', recovery_views.backup_status, name='backup_status'),
+    path('upload/', upload_file_view, name='upload_file'),
+    path('upload/session/', upload_file_session_view, name='upload_file_session'),
+    path('upload/resumable/', create_resumable_upload, name='create_resumable_upload'),
+    path('upload/resumable/<uuid:upload_id>/', resumable_upload_chunk, name='resumable_upload_chunk'),
+    path('upload/resumable/<uuid:upload_id>/complete/', complete_resumable_upload, name='complete_resumable_upload'),
+    path('upload/status/<str:task_id>/', check_upload_status, name='upload_status'),
+    path('upload/jobs/<int:upload_id>/', check_upload_job_status, name='upload_job_status'),
+    path('upload/requests/<uuid:request_id>/', check_upload_request_status, name='upload_request_status'),
+    path('upload/retry/<int:upload_id>/', retry_upload, name='retry_upload'),
+    path('list/', list_files_api, name='list_files'),
+    path('uploaded/', serve_react_app, name='uploaded_files_page'),
+    path('uploaded/json/', uploaded_files_page_json, name='uploaded_files_page_json'),
+    path('view/<str:file_id>/', view_file, name='view_file'),
+    path('download/<str:file_id>/', download_file, name='download_file'),
+    path('share/<str:file_id>/', update_file_sharing, name='update_file_sharing'),
+    path('delete/<str:file_id>/', delete_file_api, name='delete_file_api'),
+    path('delete/<str:file_id>/session/', delete_file, name='delete_file_session'),
+    
+    path('backup/', backup_dining_rooms, name='backup_dining_rooms'),
+]

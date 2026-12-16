@@ -1,0 +1,1345 @@
+import os
+from hashlib import sha256
+import re
+import mimetypes
+import shutil
+import tempfile
+import uuid
+import json
+import logging
+from types import SimpleNamespace
+from functools import wraps
+from django.utils.http import content_disposition_header
+from urllib.parse import urlencode
+from django.shortcuts import get_object_or_404
+from django.http import JsonResponse, HttpResponse, FileResponse, HttpResponseServerError, HttpResponseNotFound, StreamingHttpResponse
+from django.contrib.auth.decorators import login_required
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
+from django.db.models import Count, Sum
+from django.conf import settings
+from django.core import signing
+from django.core.files import File
+from django.middleware.csrf import CsrfViewMiddleware
+from core.models import StoredFile, User, APIKey, DiningRoomMember, Bot, DiningRoom, UploadJob, ResumableUpload, StagedObject
+from core.tasks import dispatch_upload_job, remove_resumable_receipt_bytes
+from core.staging import StagingNotFoundError, StagingError, get_staging_backend
+from core.upload_execution import create_attempt_and_outbox, publish_outbox_entry
+from celery.result import AsyncResult
+from core.telegram_utils import (
+    upload_file_to_telegram,
+    get_file_from_telegram,
+    stream_file_via_user_client,
+    add_bots_to_channel,
+    upload_file_via_user_client,
+    upload_file_to_telegram_with_link,
+    ensure_bot_in_channel,
+    upload_file_with_bot_pool,
+    forward_message_via_user_client,
+    ChatNotFoundError, TelegramSendOutcomeUnknown,
+    delete_message_via_user_client,
+    delete_message_via_bot,
+)
+import requests
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from django.utils.timezone import now
+from datetime import timedelta
+from django.db import transaction, IntegrityError
+from telethon.sync import TelegramClient
+from django.http import JsonResponse, HttpResponse, HttpResponseNotFound, HttpResponseServerError
+from .downloads import UnsatisfiableRange, parse_byte_range
+
+
+logger = logging.getLogger(__name__)
+
+
+def safe_file_response(view):
+    """Keep stored content outside the application's script execution boundary."""
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        response = view(request, *args, **kwargs)
+        response['Cache-Control'] = 'private, no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Content-Security-Policy'] = "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'"
+        content_type = response.get('Content-Type', '').split(';')[0]
+        safe_inline = {'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'text/plain'}
+        if response.status_code in {200, 206} and content_type not in safe_inline:
+            disposition = response.get('Content-Disposition', 'attachment')
+            response['Content-Disposition'] = disposition.replace('inline', 'attachment', 1)
+        return response
+    return wrapped
+
+
+STUCK_REASON_NOT_DISPATCHED = "not_dispatched"
+STUCK_REASON_DISPATCH_FAILED = "dispatch_failed"
+STUCK_REASON_PENDING_TIMEOUT = "pending_timeout"
+STUCK_REASON_CELERY_STATUS_UNAVAILABLE = "celery_status_unavailable"
+STUCK_REASON_STAGED_FILE_MISSING = "staged_file_missing"
+
+def stream_response_and_close(requests_response, chunk_size=8192):
+    """
+    Generator that streams content from requests.Response and ensures
+    the connection is closed when done (avoids connection pool exhaustion).
+    """
+    try:
+        for chunk in requests_response.iter_content(chunk_size=chunk_size):
+            if chunk:  # Filter out keep-alive chunks
+                yield chunk
+    finally:
+        requests_response.close()
+
+
+def mask_api_key(key: str | None) -> str | None:
+    """Return an API key masked except for the last 4 characters."""
+    if not key:
+        return None
+    suffix = key[-4:]
+    return f"sk-{'*' * 12}{suffix}"
+
+
+def mask_api_key_obj(api_key: APIKey | None) -> str | None:
+    if not api_key:
+        return None
+    return api_key.masked_key()
+
+
+def uses_user_client(stored_file: StoredFile) -> bool:
+    """Treat bot-less records as user-client uploads for compatibility."""
+    return stored_file.is_large_file or stored_file.bot is None
+
+
+def build_storage_stream_response(stored_file, byte_range, as_attachment, bot_timeout):
+    """Build a bounded streaming response for either Telegram transport."""
+    if uses_user_client(stored_file):
+        stream_kwargs = {}
+        if byte_range.partial:
+            stream_kwargs = {'offset': byte_range.start, 'length': byte_range.length}
+        stream = stream_file_via_user_client(
+            stored_file.message_id,
+            stored_file.channel.chat_id,
+            stored_file.size_bytes,
+            **stream_kwargs,
+        )
+    else:
+        bot = stored_file.bot
+        if bot is None:
+            raise RuntimeError("Missing bot for bot-based file")
+        file_url = get_file_from_telegram(stored_file.file_id, bot.token)
+        request_kwargs = {'stream': True, 'timeout': bot_timeout}
+        if byte_range.partial:
+            request_kwargs['headers'] = {
+                'Range': f'bytes={byte_range.start}-{byte_range.end}',
+            }
+        upstream = requests.get(file_url, **request_kwargs)
+        if not upstream.ok:
+            upstream.close()
+            raise RuntimeError('Storage provider unavailable')
+        if byte_range.partial:
+            content_range = upstream.headers.get('Content-Range', '')
+            if upstream.status_code != 206 or content_range != byte_range.content_range:
+                upstream.close()
+                raise RuntimeError('Storage provider returned an invalid byte range')
+        stream = stream_response_and_close(upstream)
+
+    response = StreamingHttpResponse(
+        stream,
+        status=206 if byte_range.partial else 200,
+        content_type=stored_file.mime_type,
+    )
+    response['Content-Disposition'] = content_disposition_header(
+        as_attachment,
+        stored_file.display_name or stored_file.original_filename,
+    )
+    response['Content-Length'] = str(byte_range.length)
+    response['Accept-Ranges'] = 'bytes'
+    if byte_range.partial:
+        response['Content-Range'] = byte_range.content_range
+    return response
+
+
+def resolve_upload_method(stored_file: StoredFile) -> str:
+    return "user_client" if uses_user_client(stored_file) else "bot"
+
+
+FILE_SHARE_SIGNING_SALT = "telestore.file-share.v1"
+
+
+def make_share_token(stored_file: StoredFile, mode: str) -> str:
+    expires_at = stored_file.public_expires_at.isoformat() if stored_file.public_expires_at else None
+    return signing.dumps(
+        {
+            "file_id": stored_file.file_id,
+            "mode": mode,
+            "expires_at": expires_at,
+            "version": stored_file.share_version,
+        },
+        salt=FILE_SHARE_SIGNING_SALT,
+    )
+
+
+def signed_share_url(stored_file: StoredFile, request, mode: str) -> str | None:
+    if not stored_file.is_public:
+        return None
+
+    base_url = stored_file.view_url(request) if mode == "view" else stored_file.download_url(request)
+    if not stored_file.public_expires_at:
+        return base_url
+
+    token = make_share_token(stored_file, mode)
+    return f"{base_url}?{urlencode({'token': token})}"
+
+
+def has_signed_share_access(request, stored_file: StoredFile, mode: str) -> bool:
+    token = request.GET.get("token")
+    if not token or not stored_file.is_public:
+        return False
+
+    try:
+        payload = signing.loads(token, salt=FILE_SHARE_SIGNING_SALT)
+    except signing.BadSignature:
+        return False
+
+    if payload.get("file_id") != stored_file.file_id or payload.get("mode") != mode:
+        return False
+    if payload.get('version', 0) != stored_file.share_version:
+        return False
+
+    expires_at_value = payload.get("expires_at")
+    if not expires_at_value:
+        return stored_file.public_expires_at is None
+
+    expires_at = parse_datetime(expires_at_value)
+    if expires_at is None:
+        return False
+    if timezone.is_naive(expires_at):
+        expires_at = timezone.make_aware(expires_at, timezone.get_current_timezone())
+    return expires_at > timezone.now() and stored_file.public_expires_at == expires_at
+
+
+def owner_can_access_file(request, stored_file: StoredFile, api_key: APIKey | None) -> bool:
+    if api_key:
+        return stored_file.uploader_id == api_key.user_id
+    return request.user.is_authenticated and stored_file.uploader_id == request.user.id
+
+
+def can_access_file(request, stored_file: StoredFile, mode: str, api_key: APIKey | None = None) -> bool:
+    if getattr(stored_file, 'deleted_at', None):
+        return False
+    if owner_can_access_file(request, stored_file, api_key):
+        return True
+    from core.features import enabled
+    if not enabled('public_sharing', context=request):
+        return False
+    if not stored_file.public_access_is_active():
+        return False
+    if stored_file.public_expires_at:
+        return has_signed_share_access(request, stored_file, mode)
+    return True
+
+
+def build_share_payload(stored_file: StoredFile, request):
+    return {
+        "is_public": stored_file.is_public,
+        "public_expires_at": stored_file.public_expires_at.isoformat() if stored_file.public_expires_at else None,
+        "share_view_url": signed_share_url(stored_file, request, "view"),
+        "share_download_url": signed_share_url(stored_file, request, "download"),
+    }
+
+
+def build_file_payload(stored_file: StoredFile, request):
+    return {
+        "file_id": stored_file.file_id,
+        "view_url": stored_file.view_url(request),
+        "download_url": stored_file.download_url(request),
+        "upload_method": resolve_upload_method(stored_file),
+        **build_share_payload(stored_file, request),
+    }
+
+
+def save_upload_to_path(uploaded_file, target_path):
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    with open(target_path, 'wb') as target:
+        for chunk in uploaded_file.chunks():
+            target.write(chunk)
+
+
+def upsert_stored_file_record(*, file_id, message_id, uploaded_file, mime_type, file_size, user, api_key, bot, channel, is_large_file):
+    file_id = str(file_id)
+    defaults = {
+        "message_id": message_id,
+        "original_filename": uploaded_file.name,
+        "mime_type": mime_type,
+        "size_bytes": file_size,
+        "uploader": user,
+        "api_key": api_key,
+        "bot": bot,
+        "channel": channel,
+        "is_large_file": is_large_file,
+    }
+
+    stored_file, created = StoredFile.objects.get_or_create(
+        file_id=file_id,
+        defaults=defaults,
+    )
+
+    if not created:
+        if (stored_file.uploader_id != user.id or stored_file.channel_id != channel.id or
+                (stored_file.message_id is not None and stored_file.message_id != int(message_id))):
+            raise ValueError('Provider file identity conflicts with an existing record')
+        update_fields = []
+        if stored_file.message_id is None and message_id is not None:
+            stored_file.message_id = message_id
+            update_fields.append("message_id")
+        if stored_file.api_key_id is None and api_key is not None:
+            stored_file.api_key = api_key
+            update_fields.append("api_key")
+        if stored_file.bot is None and bot is not None:
+            stored_file.bot = bot
+            update_fields.append("bot")
+        if stored_file.channel_id != channel.id:
+            stored_file.channel = channel
+            update_fields.append("channel")
+        if stored_file.mime_type != mime_type:
+            stored_file.mime_type = mime_type
+            update_fields.append("mime_type")
+        if stored_file.size_bytes != file_size:
+            stored_file.size_bytes = file_size
+            update_fields.append("size_bytes")
+        if update_fields:
+            stored_file.save(update_fields=update_fields)
+
+    return stored_file, created
+
+
+def upload_small_file_immediately(*, uploaded_file, mime_type, file_size, user, api_key, channel):
+    used_user_client = False
+    bot = None
+
+    with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+        for chunk in uploaded_file.chunks():
+            temp_file.write(chunk)
+        temp_file_path = temp_file.name
+
+    try:
+        try:
+            file_id, message_id, bot = upload_file_with_bot_pool(temp_file_path, mime_type, channel.chat_id)
+        except TelegramSendOutcomeUnknown:
+            raise
+        except Exception as bot_error:
+            logger.warning(
+                "Bot-pool upload failed for user_id=%s channel=%s, falling back to user client (%s)",
+                user.id,
+                channel.chat_id,
+                type(bot_error).__name__,
+            )
+            file_id, message_id = upload_file_via_user_client(temp_file_path, uploaded_file.name, channel.chat_id)
+            used_user_client = True
+
+        return upsert_stored_file_record(
+            file_id=file_id,
+            message_id=message_id,
+            uploaded_file=uploaded_file,
+            mime_type=mime_type,
+            file_size=file_size,
+            user=user,
+            api_key=api_key,
+            bot=None if used_user_client else bot,
+            channel=channel,
+            is_large_file=False,
+        )
+    finally:
+        if os.path.exists(temp_file_path):
+            os.unlink(temp_file_path)
+
+
+def mark_upload_job_failed(upload_job, message):
+    upload_job.status = UploadJob.STATUS_FAILED
+    upload_job.error_message = message
+    upload_job.save(update_fields=['status', 'error_message', 'updated_at'])
+
+
+def get_upload_stuck_reason(upload_job, celery_status=None, celery_error=None):
+    if upload_job.stored_file_id:
+        return None, None
+    if upload_job.status == UploadJob.STATUS_FAILED and upload_job.error_message:
+        if "Failed to queue upload" in upload_job.error_message:
+            return STUCK_REASON_DISPATCH_FAILED, upload_job.error_message
+        return None, None
+    if not os.path.exists(upload_job.staged_path) and upload_job.status in {
+        UploadJob.STATUS_PENDING,
+        UploadJob.STATUS_FAILED,
+    }:
+        return STUCK_REASON_STAGED_FILE_MISSING, "The staged upload file is missing from the server."
+    if upload_job.status == UploadJob.STATUS_PROCESSING:
+        if upload_job.updated_at <= timezone.now() - timedelta(seconds=600):
+            return 'processing_timeout', 'No completion recorded for at least 600 seconds; worker outcome is unknown.'
+        return None, None
+    if upload_job.status != UploadJob.STATUS_PENDING:
+        return None, None
+    if not upload_job.task_id:
+        return STUCK_REASON_NOT_DISPATCHED, "The upload job was created but no Celery task id was recorded."
+    threshold_seconds = getattr(settings, 'UPLOAD_PENDING_STUCK_SECONDS', 300)
+    if upload_job.updated_at <= timezone.now() - timedelta(seconds=threshold_seconds):
+        return (
+            STUCK_REASON_PENDING_TIMEOUT,
+            f"Upload has been pending for more than {threshold_seconds} seconds.",
+        )
+    return None, None
+
+
+def upload_job_is_stuck(upload_job):
+    reason, _detail = get_upload_stuck_reason(upload_job)
+    return reason is not None
+
+
+def get_celery_status(task_id):
+    if not task_id:
+        return "not_dispatched", None
+    try:
+        return AsyncResult(task_id).status, None
+    except Exception as exc:
+        logger.warning(
+            "Upload status could not read Celery result for task %s: %s",
+            task_id,
+            exc,
+            exc_info=True,
+        )
+        return "unavailable", str(exc)
+
+
+class UploadIdempotencyConflict(ValueError):
+    pass
+
+
+def _replay_upload_job(job, uploaded_file, api_key, staged_digest=None):
+    if job.idempotency_key.startswith('api:'):
+        if job.api_key_id != api_key.pk or job.original_filename != uploaded_file.name or job.size_bytes != uploaded_file.size:
+            raise UploadIdempotencyConflict
+        if staged_digest is None:
+            digest = sha256()
+            for chunk in uploaded_file.chunks():
+                digest.update(chunk)
+            staged_digest = digest.hexdigest()
+        if staged_digest != job.verification_evidence.get('server_sha256'):
+            raise UploadIdempotencyConflict
+    return job, SimpleNamespace(id=job.task_id)
+
+
+def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idempotency_key=''):
+    if idempotency_key:
+        existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
+        if existing:
+            return _replay_upload_job(existing, uploaded_file, api_key)
+    backend = get_staging_backend()
+    backend_name = getattr(settings, 'UPLOAD_STAGING_BACKEND', 'filesystem')
+    backend_kind = {
+        'filesystem': StagedObject.BACKEND_FILESYSTEM,
+        's3': StagedObject.BACKEND_S3,
+    }.get(backend_name)
+    if backend_kind is None:
+        raise StagingError(f'Unsupported configured staging backend {backend_name!r}')
+    staged = backend.write(uploaded_file.chunks())
+    logger.info(
+        "Upload staged filename=%s size=%s user_id=%s api_key_id=%s key=%s",
+        uploaded_file.name,
+        uploaded_file.size,
+        user.id,
+        api_key.id if api_key else None,
+        staged.key,
+    )
+
+    try:
+        with transaction.atomic():
+            upload_job = UploadJob.objects.create(
+                user=user,
+                api_key=api_key,
+                original_filename=uploaded_file.name,
+                mime_type=mime_type,
+                size_bytes=staged.size_bytes,
+                staged_path=str(staged.path),
+                channel=channel,
+                phase=UploadJob.PHASE_QUEUED,
+                phase_started_at=timezone.now(),
+                task_id=str(uuid.uuid4()),
+                idempotency_key=idempotency_key,
+            )
+            staged_record = StagedObject.objects.create(
+                upload_job=upload_job,
+                backend_kind=backend_kind,
+                backend_alias=backend_name,
+                object_key=staged.key,
+                storage_domain=getattr(settings, 'UPLOAD_STAGING_DOMAIN', 'local'),
+                expected_size_bytes=uploaded_file.size,
+                actual_size_bytes=staged.size_bytes,
+                sha256=staged.sha256,
+                state=StagedObject.STATE_READY,
+                acceptance_evidence={'received_size_bytes': staged.size_bytes, 'server_sha256': staged.sha256},
+                accepted_at=timezone.now(),
+                ready_at=timezone.now(),
+            )
+            upload_job.staged_object = staged_record
+            upload_job.storage_receipt = {'backend': staged_record.backend_kind, 'key': staged_record.object_key}
+            upload_job.verification_evidence = {'server_sha256': staged.sha256, 'size_bytes': staged.size_bytes}
+            upload_job.save(update_fields=['staged_object', 'storage_receipt', 'verification_evidence', 'updated_at'])
+            _attempt, outbox = create_attempt_and_outbox(upload_job.id)
+    except IntegrityError:
+        # A concurrent completion of the same resumable receipt won the unique
+        # key. Discard our duplicate staging object and return its job.
+        try:
+            backend.delete(staged)
+        except StagingError:
+            logger.exception("Unable to clean duplicate staged content key=%s", staged.key)
+        if idempotency_key:
+            existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
+            if existing:
+                return _replay_upload_job(existing, uploaded_file, api_key, staged.sha256)
+        raise
+    except Exception:
+        # Receipt could not become an accepted job. Delete only this unreferenced object.
+        try:
+            backend.delete(staged)
+        except StagingError:
+            logger.exception("Unable to clean unaccepted staged content key=%s", staged.key)
+        raise
+
+    logger.info("Upload job created id=%s status=%s", upload_job.id, upload_job.status)
+    try:
+        # Keep the established dispatcher seam here. The outbox still gives us a
+        # durable recovery path if the broker acknowledgement is lost.
+        task = publish_outbox_entry(outbox.id, dispatcher=dispatch_upload_job)
+    except Exception:
+        # The job/outbox remain durable. The existing task identifier is enough for
+        # the owner to poll a queued upload while the publisher retries later.
+        logger.exception("Upload dispatch delayed job_id=%s outbox_id=%s", upload_job.id, outbox.id)
+        task = SimpleNamespace(id=upload_job.task_id)
+    if task is None:
+        task = SimpleNamespace(id=upload_job.task_id)
+    logger.info("Upload job dispatch requested id=%s task_id=%s", upload_job.id, task.id)
+    return upload_job, task
+
+
+def pending_upload_response(upload_job, task, message="Upload staged and processing"):
+    return JsonResponse({
+        "status": "pending",
+        "task_id": task.id,
+        "upload_id": upload_job.id,
+        "message": message,
+    }, status=202)
+
+
+def retained_staging_exists(job):
+    if not job.staged_object_id:
+        return os.path.isfile(job.staged_path)
+    source = job.staged_object
+    if source.backend_kind != settings.UPLOAD_STAGING_BACKEND:
+        raise StagingError('Configured storage does not match the retained upload.')
+    try:
+        get_staging_backend().stat(source.object_key)
+    except StagingNotFoundError:
+        return False
+    return True
+
+
+def retry_upload_job(upload_job):
+    from core.features import enabled
+    if not enabled('upload_retry'):
+        raise ValueError('Upload retry is disabled')
+    # Pre-operation jobs used only the legacy status field.
+    if upload_job.status == UploadJob.STATUS_FAILED and upload_job.phase == UploadJob.PHASE_QUEUED:
+        UploadJob.objects.filter(pk=upload_job.pk, phase=UploadJob.PHASE_QUEUED).update(
+            phase=UploadJob.PHASE_FAILED,
+        )
+        upload_job.refresh_from_db()
+    if upload_job.status != UploadJob.STATUS_FAILED or upload_job.phase != UploadJob.PHASE_FAILED:
+        raise ValueError("Only failed uploads can be retried; active work must not be duplicated")
+    if upload_job.reason_code in {'provider_outcome_unknown', 'worker_lease_expired'}:
+        raise ValueError("This upload outcome is uncertain and requires review before any resend")
+    if not retained_staging_exists(upload_job):
+        raise FileNotFoundError("The staged upload file is missing and cannot be retried")
+
+    with transaction.atomic():
+        claimed = UploadJob.objects.filter(
+            pk=upload_job.pk,
+            status=UploadJob.STATUS_FAILED,
+            phase=UploadJob.PHASE_FAILED,
+        ).update(
+            status=UploadJob.STATUS_PENDING,
+            phase=UploadJob.PHASE_RETRY_WAIT,
+            next_eligible_at=timezone.now(),
+            task_id=str(uuid.uuid4()),
+            error_message='',
+            reason_code='',
+            updated_at=timezone.now(),
+        )
+        if not claimed:
+            raise ValueError("Another request already retried this upload")
+        upload_job.refresh_from_db()
+        _attempt, outbox = create_attempt_and_outbox(upload_job.pk)
+    try:
+        task = publish_outbox_entry(outbox.pk, dispatcher=dispatch_upload_job)
+    except Exception as exc:
+        logger.exception("Upload retry dispatch delayed job_id=%s staged_path=%s", upload_job.id, upload_job.staged_path)
+        task = SimpleNamespace(id=upload_job.task_id)
+
+    if task is None:
+        task = SimpleNamespace(id=upload_job.task_id)
+    logger.info("Upload job retried id=%s task_id=%s", upload_job.id, task.id)
+    return task
+
+
+def wants_direct_upload(request, file_size):
+    """Allow an API caller to opt out of durable job staging for a small file."""
+    return (
+        request.GET.get('direct', '').lower() in {'1', 'true', 'yes'}
+        and settings.UPLOAD_DIRECT_ENABLED
+        and file_size <= min(settings.UPLOAD_DIRECT_MAX_BYTES, settings.BOT_UPLOAD_MAX_SIZE)
+    )
+
+
+def get_request_payload(request):
+    content_type = request.headers.get("content-type", "")
+    if "application/json" not in content_type:
+        return request.POST
+    try:
+        return json.loads(request.body.decode("utf-8") or "{}")
+    except (TypeError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def coerce_bool(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_public_expiry(payload):
+    expires_in_seconds = payload.get("expires_in_seconds")
+    if expires_in_seconds not in (None, ""):
+        try:
+            seconds = int(expires_in_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("expires_in_seconds must be an integer")
+        if seconds <= 0 or seconds > 366 * 24 * 3600:
+            raise ValueError("expires_in_seconds must be between 1 second and 366 days")
+        return timezone.now() + timedelta(seconds=seconds)
+
+    expires_at_value = payload.get("expires_at")
+    if not expires_at_value:
+        return None
+
+    expires_at = parse_datetime(str(expires_at_value))
+    if expires_at is None:
+        raise ValueError("expires_at must be an ISO-8601 datetime")
+    if timezone.is_naive(expires_at):
+        expires_at = timezone.make_aware(expires_at, timezone.get_current_timezone())
+    if expires_at <= timezone.now():
+        raise ValueError("expires_at must be in the future")
+    return expires_at
+
+
+def csrf_check_failed(request) -> bool:
+    middleware = CsrfViewMiddleware(lambda req: None)
+    return middleware.process_view(request, None, (), {}) is not None
+
+
+def get_api_key_from_request(request):
+    """Use the same validated credential for policy and object checks."""
+    from core.access import api_key
+    return api_key(request)
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def upload_file_view(request):
+    """Accept an API-key upload and return the durable job by default."""
+    # Validate API key
+    api_key = get_api_key_from_request(request)
+    if not api_key:
+        return JsonResponse({
+            "error": "Invalid or missing API key",
+            "status": "error"
+        }, status=401)
+    
+    user = api_key.user
+    
+    # Update last used timestamp
+    api_key.last_used = timezone.now()
+    api_key.save(update_fields=['last_used'])
+    
+    # Check if file was provided
+    if 'file' not in request.FILES:
+        return JsonResponse({
+            "error": "No file provided",
+            "status": "error"
+        }, status=400)
+    
+    uploaded_file = request.FILES['file']
+    
+    # Check file size (2GB limit for Telegram)
+    file_size = uploaded_file.size
+    if file_size > 2 * 1024 * 1024 * 1024:  # 2GB in bytes
+        return JsonResponse({
+            "error": "File size exceeds the 2GB Telegram limit",
+            "status": "error"
+        }, status=400)
+    
+    # Get user's dining room and channel
+    try:
+        dining_member = DiningRoomMember.objects.get(user=user)
+        dining_room = dining_member.dining_room
+        channel = dining_room.current_channel
+    except DiningRoomMember.DoesNotExist:
+        return JsonResponse({
+            "error": "User not assigned to a dining room",
+            "status": "error"
+        }, status=500)
+    
+    try:
+        # Determine mime type
+        mime_type, _ = mimetypes.guess_type(uploaded_file.name)
+        if not mime_type:
+            mime_type = 'application/octet-stream'
+        
+        idempotency_key = ''
+        if 'Idempotency-Key' in request.headers:
+            try:
+                idempotency_key = f"api:{uuid.UUID(request.headers['Idempotency-Key'])}"
+            except ValueError:
+                return JsonResponse({'error': 'Idempotency-Key must be a UUID.'}, status=400)
+        if idempotency_key or not wants_direct_upload(request, file_size):
+            upload_job, task = create_upload_job(
+                uploaded_file=uploaded_file,
+                user=user,
+                api_key=api_key,
+                channel=channel,
+                mime_type=mime_type,
+                idempotency_key=idempotency_key,
+            )
+            return pending_upload_response(upload_job, task)
+        
+        stored_file, created = upload_small_file_immediately(
+            uploaded_file=uploaded_file,
+            mime_type=mime_type,
+            file_size=file_size,
+            user=user,
+            api_key=api_key,
+            channel=channel,
+        )
+        # Attach request to build absolute URLs
+        stored_file._request = request
+
+        return JsonResponse({
+            "status": "success",
+            "file_id": stored_file.file_id,
+            **build_file_payload(stored_file, request),
+            "existing": not created,
+        })
+    except UploadIdempotencyConflict:
+        return JsonResponse({'error': 'The upload key is already in use for a different request.'}, status=409)
+    except ChatNotFoundError as e:
+        return JsonResponse({
+            "error": str(e),
+            "status": "error"
+        }, status=400)
+    except Exception as e:
+        logger.error("API upload failed (%s)", type(e).__name__)
+        return JsonResponse({
+            "error": "Unable to accept the upload.",
+            "status": "error"
+        }, status=500)
+
+@require_http_methods(["GET"])
+def list_files_api(request):
+    """List files uploaded by the user owning the provided API key."""
+    api_key = get_api_key_from_request(request)
+    if not api_key:
+        return JsonResponse({"error": "Invalid or missing API key", "status": "error"}, status=401)
+
+    files_qs = StoredFile.objects.filter(uploader=api_key.user).select_related("api_key", "bot", "channel").order_by("-created_at")
+
+    paged = 'limit' in request.GET or 'cursor' in request.GET
+    next_cursor = None
+    if paged:
+        try:
+            limit = int(request.GET.get('limit', 100))
+            if not 1 <= limit <= 1000:
+                raise ValueError
+            files_qs = files_qs.order_by('-pk')
+            if request.GET.get('cursor'):
+                files_qs = files_qs.filter(pk__lt=int(request.GET['cursor']))
+            page = list(files_qs[:limit + 1])
+            if len(page) > limit:
+                next_cursor = str(page[limit - 1].pk)
+            files_qs = page[:limit]
+        except (ValueError, OverflowError):
+            return JsonResponse({'error': 'Invalid page parameters.'}, status=400)
+
+    def payload(f):
+        return {
+            "file_id": f.file_id,
+            "original_filename": f.original_filename,
+            "mime_type": f.mime_type,
+            "size_bytes": f.size_bytes,
+            "created_at": f.created_at.isoformat(),
+            **build_file_payload(f, request),
+            "api_key_masked": mask_api_key_obj(f.api_key),
+            "api_key_id": f.api_key_id,
+        }
+
+    if not paged:
+        def stream():
+            yield '{"status":"success","files":['
+            prefix = ''
+            for stored_file in files_qs.iterator(chunk_size=200):
+                yield prefix + json.dumps(payload(stored_file))
+                prefix = ','
+            yield '],"next_cursor":null,"has_more":false}'
+
+        return StreamingHttpResponse(stream(), content_type='application/json')
+
+    items = [payload(stored_file) for stored_file in files_qs]
+    return JsonResponse({"status": "success", "files": items, "next_cursor": next_cursor, "has_more": next_cursor is not None})
+
+
+@login_required
+@require_http_methods(["GET"])
+def uploaded_files_page_json(request):
+    """Session-authenticated JSON data for uploaded files page."""
+    files_qs = StoredFile.objects.filter(uploader=request.user).select_related("api_key", "bot", "channel").order_by("-created_at")
+
+    files = []
+    for f in files_qs:
+        files.append({
+            "file_id": f.file_id,
+            "original_filename": f.original_filename,
+            "mime_type": f.mime_type,
+            "size_bytes": f.size_bytes,
+            "created_at": f.created_at.isoformat(),
+            **build_file_payload(f, request),
+            "api_key_masked": mask_api_key_obj(f.api_key),
+            "api_key_name": f.api_key.name if f.api_key else None,
+        })
+
+    return JsonResponse({"files": files})
+
+
+@login_required
+@require_http_methods(["POST"])
+def upload_file_session_view(request):
+    """Session-authenticated upload endpoint for React frontend.
+
+    Mirrors upload_file_view behavior while using request.user context instead of x-api-key.
+    """
+    user = request.user
+
+    if 'file' not in request.FILES:
+        return JsonResponse({
+            "error": "No file provided",
+            "status": "error"
+        }, status=400)
+
+    uploaded_file = request.FILES['file']
+    file_size = uploaded_file.size
+    if file_size > 2 * 1024 * 1024 * 1024:
+        return JsonResponse({
+            "error": "File size exceeds the 2GB Telegram limit",
+            "status": "error"
+        }, status=400)
+
+    try:
+        dining_member = DiningRoomMember.objects.get(user=user)
+        dining_room = dining_member.dining_room
+        channel = dining_room.current_channel
+    except DiningRoomMember.DoesNotExist:
+        return JsonResponse({
+            "error": "User not assigned to a dining room",
+            "status": "error"
+        }, status=403)
+
+    try:
+        mime_type, _ = mimetypes.guess_type(uploaded_file.name)
+        if not mime_type:
+            mime_type = 'application/octet-stream'
+
+        upload_job, task = create_upload_job(
+            uploaded_file=uploaded_file,
+            user=user,
+            api_key=None,
+            channel=channel,
+            mime_type=mime_type,
+        )
+        return pending_upload_response(upload_job, task)
+    except ChatNotFoundError as e:
+        return JsonResponse({
+            "error": str(e),
+            "status": "error"
+        }, status=400)
+    except Exception as e:
+        logger.error("Session upload failed (%s)", type(e).__name__)
+        return JsonResponse({
+            "error": "Unable to accept the upload.",
+            "status": "error"
+        }, status=500)
+
+
+def _resumable_channel_for_user(user):
+    try:
+        return DiningRoomMember.objects.select_related('dining_room__current_channel').get(user=user).dining_room.current_channel
+    except DiningRoomMember.DoesNotExist as exc:
+        raise PermissionError('User not assigned to a dining room') from exc
+
+
+def _resumable_payload(upload):
+    return {
+        'upload_id': str(upload.pk),
+        'status': upload.status,
+        'offset': upload.received_size_bytes,
+        'size_bytes': upload.expected_size_bytes,
+        'chunk_max_bytes': settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES,
+        'expires_at': upload.expires_at.isoformat(),
+        'task_id': upload.upload_job.task_id if upload.upload_job_id else None,
+        'job_id': upload.upload_job_id,
+    }
+
+
+@login_required
+@require_http_methods(['POST'])
+def create_resumable_upload(request):
+    payload = get_request_payload(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload', 'status': 'error'}, status=400)
+    try:
+        filename = str(payload['filename']).strip()
+        expected_size = int(payload['size_bytes'])
+    except (KeyError, TypeError, ValueError):
+        return JsonResponse({'error': 'filename and size_bytes are required', 'status': 'error'}, status=400)
+    if not filename or len(filename) > 255 or expected_size <= 0 or expected_size > 2 * 1024 ** 3:
+        return JsonResponse({'error': 'Invalid upload filename or size', 'status': 'error'}, status=400)
+    try:
+        channel = _resumable_channel_for_user(request.user)
+    except PermissionError as exc:
+        return JsonResponse({'error': str(exc), 'status': 'error'}, status=403)
+    receipt_dir = settings.UPLOAD_RESUMABLE_DIR
+    os.makedirs(receipt_dir, exist_ok=True)
+    receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.part')
+    try:
+        with transaction.atomic():
+            User.objects.select_for_update().get(pk=request.user.pk)
+            accepted_at = timezone.now()
+            active = ResumableUpload.objects.filter(
+                user=request.user, upload_job__isnull=True, expires_at__gt=accepted_at,
+                status__in=[ResumableUpload.STATUS_RECEIVING, ResumableUpload.STATUS_FINALIZING],
+            ).aggregate(receipts=Count('pk'), size=Sum('expected_size_bytes', default=0))
+            if (active['receipts'] >= settings.UPLOAD_USER_PENDING_LIMIT
+                    or active['size'] + expected_size > settings.UPLOAD_USER_ACTIVE_BYTES):
+                return JsonResponse({'error': 'Your unfinished uploads have reached the receipt limit.'}, status=429)
+
+            with open(receipt_path, 'xb'):
+                pass
+            upload = ResumableUpload.objects.create(
+                user=request.user,
+                channel=channel,
+                original_filename=filename,
+                mime_type=str(payload.get('mime_type') or 'application/octet-stream')[:100],
+                expected_size_bytes=expected_size,
+                receipt_path=receipt_path,
+                expires_at=accepted_at + timedelta(seconds=settings.UPLOAD_RESUMABLE_TTL_SECONDS),
+            )
+    except Exception:
+        if os.path.exists(receipt_path):
+            os.unlink(receipt_path)
+        raise
+    return JsonResponse(_resumable_payload(upload), status=201)
+
+
+@login_required
+@require_http_methods(['HEAD', 'PATCH'])
+def resumable_upload_chunk(request, upload_id):
+    try:
+        upload = ResumableUpload.objects.select_related('upload_job').get(pk=upload_id, user=request.user)
+    except ResumableUpload.DoesNotExist:
+        return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    # A completed receipt remains a pointer to its durable job after byte TTL.
+    if not upload.upload_job_id and (upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED):
+        upload.status = ResumableUpload.STATUS_EXPIRED
+        upload.save(update_fields=['status', 'updated_at'])
+        return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+    if request.method == 'HEAD':
+        response = HttpResponse(status=204)
+        response['Upload-Offset'] = str(upload.received_size_bytes)
+        response['Upload-Length'] = str(upload.expected_size_bytes)
+        response['Upload-Status'] = upload.status
+        response['Upload-Task-Id'] = upload.upload_job.task_id if upload.upload_job_id else ''
+        response['Upload-Job-Id'] = str(upload.upload_job_id) if upload.upload_job_id else ''
+        response['Upload-Chunk-Max-Bytes'] = str(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+    if upload.upload_job_id or upload.status != ResumableUpload.STATUS_RECEIVING:
+        return JsonResponse({'error': 'This upload is no longer receiving chunks', 'status': 'error'}, status=409)
+    try:
+        requested_offset = int(request.headers.get('Upload-Offset', ''))
+    except ValueError:
+        return JsonResponse({'error': 'Upload-Offset header is required', 'status': 'error'}, status=400)
+    chunk = request.read(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES + 1)
+    if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
+        return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
+    with transaction.atomic():
+        upload = ResumableUpload.objects.select_for_update().get(pk=upload.pk)
+        if not upload.upload_job_id and upload.expires_at <= timezone.now():
+            return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+        if upload.upload_job_id or upload.status != ResumableUpload.STATUS_RECEIVING:
+            return JsonResponse({'error': 'This upload is no longer receiving chunks', 'status': 'error'}, status=409)
+        actual_offset = os.path.getsize(upload.receipt_path) if os.path.exists(upload.receipt_path) else 0
+        if actual_offset != upload.received_size_bytes:
+            upload.received_size_bytes = actual_offset
+            upload.save(update_fields=['received_size_bytes', 'updated_at'])
+        if requested_offset != actual_offset:
+            response = JsonResponse(_resumable_payload(upload), status=409)
+            response['Upload-Offset'] = str(actual_offset)
+            return response
+        if actual_offset + len(chunk) > upload.expected_size_bytes:
+            return JsonResponse({'error': 'Chunk exceeds declared upload size', 'status': 'error'}, status=413)
+        receipt_directory = os.path.dirname(upload.receipt_path) or '.'
+        if shutil.disk_usage(receipt_directory).free - len(chunk) < settings.UPLOAD_DISK_MIN_FREE_BYTES:
+            return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
+        with open(upload.receipt_path, 'ab') as target:
+            target.write(chunk)
+            target.flush()
+            os.fsync(target.fileno())
+        upload.received_size_bytes = actual_offset + len(chunk)
+        upload.save(update_fields=['received_size_bytes', 'updated_at'])
+    response = JsonResponse(_resumable_payload(upload))
+    response['Upload-Offset'] = str(upload.received_size_bytes)
+    return response
+
+
+@login_required
+@require_http_methods(['POST'])
+def complete_resumable_upload(request, upload_id):
+    try:
+        with transaction.atomic():
+            upload = ResumableUpload.objects.select_for_update().get(pk=upload_id, user=request.user)
+            if upload.upload_job_id:
+                return JsonResponse(_resumable_payload(upload), status=202)
+            if upload.expires_at <= timezone.now() or upload.received_size_bytes != upload.expected_size_bytes:
+                return JsonResponse({'error': 'Upload is incomplete or expired', 'status': 'error'}, status=409)
+            upload.status = ResumableUpload.STATUS_FINALIZING
+            upload.save(update_fields=['status', 'updated_at'])
+        receipt_path = upload.receipt_path
+        try:
+            handle = open(receipt_path, 'rb')
+        except FileNotFoundError:
+            upload.refresh_from_db()
+            if upload.upload_job_id:
+                return JsonResponse(_resumable_payload(upload), status=202)
+            raise
+        with handle:
+            upload_job, task = create_upload_job(
+                uploaded_file=File(handle, name=upload.original_filename), user=upload.user,
+                api_key=None, channel=upload.channel, mime_type=upload.mime_type,
+                idempotency_key=f'resumable:{upload.pk}',
+            )
+        with transaction.atomic():
+            upload = ResumableUpload.objects.select_for_update().get(pk=upload_id)
+            if upload.upload_job_id:
+                return JsonResponse(_resumable_payload(upload), status=202)
+            upload.upload_job = upload_job
+            upload.status = ResumableUpload.STATUS_COMPLETED
+            upload.save(update_fields=['upload_job', 'status', 'updated_at'])
+        if remove_resumable_receipt_bytes(receipt_path):
+            ResumableUpload.objects.filter(pk=upload_id, receipt_path=receipt_path).update(receipt_path='')
+        return pending_upload_response(upload_job, task)
+    except ResumableUpload.DoesNotExist:
+        return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    except Exception:
+        logger.exception('Unable to finalize resumable upload id=%s', upload_id)
+        return JsonResponse({'error': 'Unable to finalize upload; retry finalization.', 'status': 'error'}, status=500)
+
+@require_http_methods(["GET"])
+@safe_file_response
+def view_file(request, file_id):
+    """
+    View a file (display in browser) using file_id.
+
+    Private files require the owning session or API key. Public files may be
+    viewed anonymously; public files with an expiry require a signed token.
+    """
+    api_key = get_api_key_from_request(request)
+    
+    # Get file from database
+    try:
+        stored_file = StoredFile.objects.get(file_id=file_id)
+    except StoredFile.DoesNotExist:
+        return JsonResponse({
+            "error": "File not found",
+            "status": "error"
+        }, status=404)
+    
+    if not can_access_file(request, stored_file, "view", api_key):
+        return JsonResponse({
+            "error": "You don't have permission to access this file",
+            "status": "error"
+        }, status=403)
+
+    try:
+        requested_range = parse_byte_range(request.headers.get('Range'), stored_file.size_bytes)
+    except UnsatisfiableRange:
+        response = HttpResponse(status=416)
+        response['Content-Range'] = f'bytes */{stored_file.size_bytes}'
+        response['Accept-Ranges'] = 'bytes'
+        return response
+    
+    # Get file from Telegram
+    try:
+        return build_storage_stream_response(
+            stored_file,
+            requested_range,
+            as_attachment=False,
+            bot_timeout=(5, 60),
+        )
+    
+    except Exception as e:
+        return JsonResponse({
+            "error": "Unable to retrieve file from storage",
+            "status": "error"
+        }, status=500)
+
+@require_http_methods(["GET"])
+@safe_file_response
+def download_file(request, file_id):
+    """
+    Download a file from Telegram.
+
+    Private files require the owning session or API key. Public files may be
+    downloaded anonymously; public files with an expiry require a signed token.
+    """
+    api_key = get_api_key_from_request(request)
+    try:
+        stored_file = StoredFile.objects.get(file_id=file_id)
+    except StoredFile.DoesNotExist:
+        return HttpResponseNotFound("File not found")
+
+    if not can_access_file(request, stored_file, "download", api_key):
+        return JsonResponse({
+            "error": "You don't have permission to access this file",
+            "status": "error"
+        }, status=403)
+
+    digest = stored_file.upload_jobs.filter(status=UploadJob.STATUS_SUCCESS,
+        staged_object__actual_size_bytes=stored_file.size_bytes).values_list('staged_object__sha256', flat=True).first()
+    etag = f'"sha256-{digest}"' if digest and re.fullmatch('[0-9a-f]{64}', digest) else None
+    requested = request.headers.get('Range')
+    if 'If-Range' in request.headers and request.headers['If-Range'] != etag:
+        requested = None
+    try:
+        requested_range = parse_byte_range(requested, stored_file.size_bytes)
+    except UnsatisfiableRange:
+        response = HttpResponse(status=416)
+        response['Content-Range'] = f'bytes */{stored_file.size_bytes}'
+        response['Accept-Ranges'] = 'bytes'
+        if etag:
+            response['ETag'] = etag
+        return response
+    
+    try:
+        response = build_storage_stream_response(
+            stored_file,
+            requested_range,
+            as_attachment=True,
+            bot_timeout=300,
+        )
+        if etag:
+            response['ETag'] = etag
+        return response
+    
+    except ChatNotFoundError as e:
+        return HttpResponseServerError('Storage channel unavailable')
+    except Exception as e:
+        return HttpResponseServerError('Unable to download file from storage')
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def update_file_sharing(request, file_id):
+    """Update per-file public sharing settings for the owner."""
+    api_key = get_api_key_from_request(request)
+    if not api_key and csrf_check_failed(request):
+        return JsonResponse({"error": "CSRF verification failed", "status": "error"}, status=403)
+
+    try:
+        stored_file = StoredFile.objects.get(file_id=file_id)
+    except StoredFile.DoesNotExist:
+        return JsonResponse({"error": "File not found", "status": "error"}, status=404)
+
+    if not owner_can_access_file(request, stored_file, api_key):
+        return JsonResponse({"error": "You don't have permission to update this file", "status": "error"}, status=403)
+
+    payload = get_request_payload(request)
+    if payload is None or not hasattr(payload, 'get'):
+        return JsonResponse({"error": "Invalid JSON body", "status": "error"}, status=400)
+
+    is_public = coerce_bool(payload.get("is_public"))
+    from core.features import enabled, disabled_response
+    if is_public and not enabled('public_sharing', context=request):
+        return disabled_response('public_sharing')
+    try:
+        public_expires_at = parse_public_expiry(payload) if is_public else None
+    except (ValueError, OverflowError) as exc:
+        return JsonResponse({"error": str(exc), "status": "error"}, status=400)
+
+    stored_file.is_public = is_public
+    stored_file.public_expires_at = public_expires_at
+    stored_file.save(update_fields=["is_public", "public_expires_at"])
+
+    return JsonResponse({
+        "status": "success",
+        "file_id": stored_file.file_id,
+        **build_share_payload(stored_file, request),
+    })
+
+@login_required
+@require_http_methods(["DELETE"])
+def delete_file(request, file_id):
+    from files.recovery_views import delete_owned_file
+    return delete_owned_file(request, file_id)
+
+
+@csrf_exempt
+@require_http_methods(["DELETE"])
+def delete_file_api(request, file_id):
+    from files.recovery_views import delete_owned_file
+    return delete_owned_file(request, file_id)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def backup_dining_rooms(request):
+    from files.recovery_views import trigger_backup
+    return trigger_backup(request)
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def check_upload_status(request, task_id):
+    """Check the status of a background upload task."""
+    try:
+        upload_job = UploadJob.objects.select_related('user', 'api_key', 'stored_file').get(task_id=task_id)
+    except UploadJob.DoesNotExist:
+        return JsonResponse({"error": "Upload job not found", "status": "error"}, status=404)
+
+    api_key = get_api_key_from_request(request)
+    allowed_by_api_key = api_key and upload_job.api_key_id == api_key.id
+    allowed_by_session = request.user.is_authenticated and upload_job.user_id == request.user.id
+
+    if not (allowed_by_api_key or allowed_by_session):
+        return JsonResponse({"error": "You don't have permission to access this upload", "status": "error"}, status=403)
+
+    response_data = {
+        "task_id": task_id,
+        "upload_id": upload_job.id,
+        "status": upload_job.status,
+        "operation_id": str(upload_job.operation_id),
+        "phase": upload_job.phase,
+        "state_version": upload_job.state_version,
+        "reason_code": upload_job.reason_code or None,
+        "phase_started_at": upload_job.phase_started_at.isoformat() if upload_job.phase_started_at else None,
+        "next_eligible_at": upload_job.next_eligible_at.isoformat() if upload_job.next_eligible_at else None,
+        "requires_review": upload_job.phase == UploadJob.PHASE_REVIEW_REQUIRED,
+        "retry_allowed": upload_job.phase == UploadJob.PHASE_FAILED and upload_job.reason_code not in {
+            'provider_outcome_unknown', 'worker_lease_expired',
+        },
+        "next_poll_after_seconds": 10 if upload_job.phase == UploadJob.PHASE_RECONCILING else 5,
+    }
+
+    if upload_job.stored_file and upload_job.stored_file.deleted_at:
+        return JsonResponse({'status': 'deleted', 'upload_id': upload_job.pk}, status=410)
+    if upload_job.status == UploadJob.STATUS_SUCCESS and upload_job.stored_file:
+        response_data["is_stuck"] = False
+        stored_file = upload_job.stored_file
+        response_data.update({
+            "original_filename": stored_file.original_filename,
+            "mime_type": stored_file.mime_type,
+            "size_bytes": stored_file.size_bytes,
+            "created_at": stored_file.created_at.isoformat(),
+            "api_key_masked": mask_api_key_obj(stored_file.api_key),
+            "api_key_name": stored_file.api_key.name if stored_file.api_key else None,
+            **build_file_payload(stored_file, request),
+        })
+    elif upload_job.status == UploadJob.STATUS_FAILED:
+        stuck_reason, stuck_detail = get_upload_stuck_reason(upload_job)
+        response_data["is_stuck"] = stuck_reason is not None
+        if stuck_reason:
+            response_data["stuck_reason"] = stuck_reason
+            response_data["stuck_detail"] = stuck_detail
+            response_data["message"] = "Upload failed and may require retry."
+        response_data["error"] = upload_job.error_message or "Upload failed"
+    else:
+        # Durable job state is authoritative; diagnostics must never block polling.
+        stuck_reason, stuck_detail = get_upload_stuck_reason(upload_job)
+        response_data["is_stuck"] = stuck_reason is not None
+        if stuck_reason:
+            response_data["stuck_reason"] = stuck_reason
+            response_data["stuck_detail"] = stuck_detail
+            response_data["message"] = "Upload is taking longer than expected; completion is not yet confirmed."
+
+    return JsonResponse(response_data)
+
+
+@require_http_methods(["GET"])
+def check_upload_request_status(request, request_id):
+    api_key = get_api_key_from_request(request)
+    if api_key is None:
+        return JsonResponse({'error': 'Invalid or missing API key.'}, status=401)
+    job = UploadJob.objects.filter(api_key=api_key, idempotency_key=f'api:{request_id}').first()
+    if job is None:
+        return JsonResponse({'error': 'Upload job not found.'}, status=404)
+    response = check_upload_status(request, job.task_id)
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@require_http_methods(["GET"])
+def check_upload_job_status(request, upload_id):
+    """Canonical status lookup; task-id status remains the compatibility endpoint."""
+    try:
+        upload_job = UploadJob.objects.get(pk=upload_id)
+    except UploadJob.DoesNotExist:
+        return JsonResponse({"error": "Upload job not found", "status": "error"}, status=404)
+    return check_upload_status(request, upload_job.task_id)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def retry_upload(request, upload_id):
+    """Retry a staged upload job without requiring the client to resend bytes."""
+    try:
+        upload_job = UploadJob.objects.select_related('user', 'api_key', 'stored_file').get(id=upload_id)
+    except UploadJob.DoesNotExist:
+        return JsonResponse({"error": "Upload job not found", "status": "error"}, status=404)
+
+    api_key = get_api_key_from_request(request)
+    if not api_key and csrf_check_failed(request):
+        return JsonResponse({"error": "CSRF verification failed", "status": "error"}, status=403)
+
+    allowed_by_api_key = api_key and upload_job.api_key_id == api_key.id
+    allowed_by_session = request.user.is_authenticated and upload_job.user_id == request.user.id
+
+    if not (allowed_by_api_key or allowed_by_session):
+        return JsonResponse({"error": "You don't have permission to retry this upload", "status": "error"}, status=403)
+
+    try:
+        task = retry_upload_job(upload_job)
+    except FileNotFoundError as exc:
+        mark_upload_job_failed(upload_job, str(exc))
+        return JsonResponse({
+            "error": str(exc),
+            "status": "failed",
+            "upload_id": upload_job.id,
+            "stuck_reason": STUCK_REASON_STAGED_FILE_MISSING,
+        }, status=409)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc), "status": "error"}, status=409)
+    except StagingError:
+        return JsonResponse({'error': 'Unable to verify retained upload content.', 'status': 'error'}, status=503)
+
+    return pending_upload_response(upload_job, task, "Upload retry queued")

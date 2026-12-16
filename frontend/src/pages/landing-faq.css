@@ -1,0 +1,83 @@
+.ts-faq-section {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  gap: clamp(40px, 6vw, 100px);
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 110px 7%;
+}
+.ts-faq-label {
+  display: block;
+  margin-bottom: 24px;
+  color: #69726b;
+  font: 10px/1.5 var(--font-mono);
+  letter-spacing: .08em;
+}
+.ts-faq-intro h2 {
+  font-size: clamp(56px, 6.5vw, 94px);
+  font-weight: 550;
+  line-height: .98;
+  letter-spacing: -.065em;
+}
+.ts-faq-intro > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 30px;
+  color: #234f3c;
+  font-size: 13px;
+}
+.ts-faq-list { border-top: 1px solid #d5ddce; }
+.ts-faq-item { border-bottom: 1px solid #d5ddce; }
+.ts-faq-item h3 { margin: 0; }
+.ts-faq-item h3 button {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 80px;
+  padding: 23px 0;
+  border: 0;
+  background: transparent;
+  color: #202923;
+  text-align: left;
+  cursor: pointer;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -.025em;
+  transition: color .18s;
+}
+.ts-faq-number {
+  color: #69726b;
+  font: 10px/1.5 var(--font-mono);
+  letter-spacing: 0;
+}
+.ts-faq-item h3 button > svg { transition: transform .2s; }
+.ts-faq-item.is-open h3 button > svg { transform: rotate(45deg); }
+.ts-faq-item.is-open h3 button,
+.ts-faq-item h3 button:hover { color: #234f3c; }
+.ts-faq-item h3 button:focus-visible,
+.ts-faq-section a:focus-visible { outline: 2px solid #234f3c; outline-offset: 5px; }
+.ts-faq-answer { padding: 0 36px 26px 42px; }
+.ts-faq-answer[hidden] { display: none; }
+.ts-faq-answer p { color: #5c685f; font-size: 14px; line-height: 1.8; }
+.ts-faq-answer a {
+  color: #234f3c;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ts-faq-answer a svg { display: inline-block; vertical-align: middle; }
+@media (max-width: 800px) {
+  .ts-faq-section { grid-template-columns: 1fr; gap: 40px; padding: 70px 6%; }
+  .ts-faq-intro h2 { font-size: clamp(56px, 10vw, 76px); }
+  .ts-faq-intro > a { margin-top: 22px; }
+}
+@media (max-width: 450px) {
+  .ts-faq-section { padding: 55px 20px; gap: 32px; }
+  .ts-faq-label { margin-bottom: 20px; }
+  .ts-faq-item h3 button { grid-template-columns: 20px minmax(0, 1fr) 18px; gap: 10px; font-size: 16px; min-height: 74px; padding: 22px 0; }
+  .ts-faq-answer { padding: 0 20px 24px 30px; }
+  .ts-faq-answer p { font-size: 13px; }
+}
