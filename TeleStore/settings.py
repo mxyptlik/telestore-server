@@ -14,7 +14,7 @@ from pathlib import Path
 import os
 
 import dj_database_url # type: ignore
-from decouple import config # type: ignore
+from decouple import Csv, config # type: ignore
 from core.features import FEATURES
 
 FEATURE_FLAGS = {
@@ -245,7 +245,7 @@ UPLOAD_AGING_HOLD_SECONDS = config('UPLOAD_AGING_HOLD_SECONDS', default=120, cas
 UPLOAD_DISPATCH_LEASE_SECONDS = config('UPLOAD_DISPATCH_LEASE_SECONDS', default=30, cast=int)
 UPLOAD_LEASE_SECONDS = config('UPLOAD_LEASE_SECONDS', default=90, cast=int)
 UPLOAD_HEARTBEAT_SECONDS = config('UPLOAD_HEARTBEAT_SECONDS', default=20, cast=int)
-UPLOAD_RETRY_DELAYS_SECONDS = config('UPLOAD_RETRY_DELAYS_SECONDS', default='5,15,45')
+UPLOAD_RETRY_DELAYS_SECONDS = config('UPLOAD_RETRY_DELAYS_SECONDS', default='5,15,45', cast=Csv(cast=int))
 UPLOAD_RETRY_JITTER_RATIO = config('UPLOAD_RETRY_JITTER_RATIO', default=0.2, cast=float)
 UPLOAD_RETRY_WINDOW_SECONDS = config('UPLOAD_RETRY_WINDOW_SECONDS', default=900, cast=int)
 UPLOAD_RECONCILE_DELAYS_SECONDS = config('UPLOAD_RECONCILE_DELAYS_SECONDS', default='10,30,60,120,300')
@@ -300,6 +300,8 @@ if UPLOAD_STAGING_BACKEND == 's3' and not UPLOAD_STAGING_S3_BUCKET:
     raise ValueError('UPLOAD_STAGING_S3_BUCKET is required for s3 staging')
 if not 0 <= UPLOAD_RETRY_JITTER_RATIO <= 1:
     raise ValueError('UPLOAD_RETRY_JITTER_RATIO must be between 0 and 1')
+if any(delay < 1 for delay in UPLOAD_RETRY_DELAYS_SECONDS):
+    raise ValueError('UPLOAD_RETRY_DELAYS_SECONDS must contain positive delays')
 if TELEGRAM_LOCAL_BOT_API_USE_FILE_URI and not TELEGRAM_LOCAL_BOT_API_ENABLED:
     raise ValueError('TELEGRAM_LOCAL_BOT_API_USE_FILE_URI requires TELEGRAM_LOCAL_BOT_API_ENABLED')
 BACKUP_RECOVERY_DAYS = config('BACKUP_RECOVERY_DAYS', default=60, cast=int)

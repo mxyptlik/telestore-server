@@ -42,6 +42,90 @@ class UploadOperationModelTests(TestCase):
             channel=self.channel,
         )
 
+    @override_settings(UPLOAD_STAGING_BACKEND='s3', UPLOAD_STAGING_DOMAIN='local',
+                       UPLOAD_STAGING_S3_BUCKET='test-bucket', UPLOAD_RETRY_DELAYS_SECONDS=[5],
+                       UPLOAD_RETRY_JITTER_RATIO=0)
+    @patch('core.tasks.start_attempt_heartbeat', return_value=None)
+    @patch('core.tasks.upload_file_with_bot_pool')
+    @patch('core.staging.materialize_for_transfer')
+    def test_temporary_staging_outage_retries_to_its_configured_limit(self, materialize, send, heartbeat):
+        from core.staging import StagingUnavailableError
+        from core.tasks import upload_bot_file_task
+        from core.upload_execution import create_attempt_and_outbox
+
+        Bot.objects.create(name='worker-bot', username='worker-bot', token='fixture:token')
+        self.job.staged_object = StagedObject.objects.create(
+            upload_job=self.job, backend_kind='s3', backend_alias='s3', object_key='fixture.ready',
+            storage_domain='local', expected_size_bytes=123, actual_size_bytes=123,
+        )
+        self.job.save(update_fields=['staged_object'])
+        materialize.side_effect = StagingUnavailableError('temporary outage')
+
+        for phase in (UploadJob.PHASE_RETRY_WAIT, UploadJob.PHASE_FAILED):
+            attempt, _ = create_attempt_and_outbox(self.job.pk)
+            with self.assertRaises(StagingUnavailableError):
+                upload_bot_file_task.run(self.job.pk)
+            self.job.refresh_from_db()
+            self.assertEqual(self.job.phase, phase)
+            attempt.refresh_from_db()
+            self.assertIsNone(attempt.send_intent_at)
+            self.assertFalse(ResourceLease.objects.filter(upload_attempt=attempt, state=ResourceLease.STATE_ACTIVE).exists())
+        send.assert_not_called()
+
+    @override_settings(UPLOAD_STAGING_BACKEND='s3', UPLOAD_STAGING_DOMAIN='current-domain')
+    @patch('core.staging.get_staging_backend')
+    def test_cleanup_scopes_remote_deletion_and_accepts_an_already_removed_object(self, get_backend):
+        from core.staging import StagingNotFoundError
+        from core.tasks import cleanup_completed_upload_staging
+
+        self.job.stored_file = StoredFile.objects.create(
+            file_id='provider-file', message_id=8, uploader=self.user, channel=self.channel, size_bytes=123,
+        )
+        self.job.status = UploadJob.STATUS_SUCCESS
+        self.job.save(update_fields=['stored_file', 'status'])
+        for key, backend, domain in (
+            ('owned.ready', 's3', 'current-domain'),
+            ('other-domain.ready', 's3', 'other-domain'),
+            ('other-backend.ready', 'filesystem', 'current-domain'),
+        ):
+            StagedObject.objects.create(
+                upload_job=self.job, backend_kind=backend, backend_alias=backend, object_key=key,
+                storage_domain=domain, state=StagedObject.STATE_CLEANUP_PENDING, expected_size_bytes=123,
+            )
+        get_backend.return_value.delete.side_effect = StagingNotFoundError('already removed')
+
+        self.assertEqual(cleanup_completed_upload_staging(), {'cleaned': 1, 'delayed': 0})
+        get_backend.return_value.delete.assert_called_once_with('owned.ready')
+        self.assertEqual(StagedObject.objects.filter(state=StagedObject.STATE_CLEANUP_PENDING).count(), 2)
+
+    @override_settings(UPLOAD_STAGING_BACKEND='s3', UPLOAD_STAGING_DOMAIN='other-domain')
+    @patch('core.tasks.start_attempt_heartbeat', return_value=None)
+    @patch('core.tasks.upload_file_with_bot_pool')
+    @patch('core.staging.get_staging_backend')
+    def test_worker_and_retry_reject_a_foreign_staging_domain(self, get_backend, send, heartbeat):
+        from core.staging import StagingConfigurationError
+        from core.tasks import upload_bot_file_task
+        from core.upload_execution import create_attempt_and_outbox
+        from files.views import retained_staging_exists
+
+        Bot.objects.create(name='worker-bot', username='worker-bot', token='fixture:token')
+        self.job.staged_object = StagedObject.objects.create(
+            upload_job=self.job, backend_kind='s3', backend_alias='s3', object_key='origin.ready',
+            storage_domain='origin-domain', expected_size_bytes=123,
+        )
+        self.job.save(update_fields=['staged_object'])
+        create_attempt_and_outbox(self.job.pk)
+
+        with self.assertRaises(StagingConfigurationError):
+            retained_staging_exists(self.job)
+        with self.assertRaises(StagingConfigurationError):
+            upload_bot_file_task.run(self.job.pk)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.reason_code, 'staging_configuration_mismatch')
+        self.assertIsNone(self.job.current_attempt.send_intent_at)
+        get_backend.assert_not_called()
+        send.assert_not_called()
+
     def test_job_has_a_stable_operation_identity_without_changing_legacy_status(self):
         self.assertIsNotNone(self.job.operation_id)
         self.assertEqual(self.job.status, UploadJob.STATUS_PENDING)

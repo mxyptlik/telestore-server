@@ -24,7 +24,7 @@ from django.core.files import File
 from django.middleware.csrf import CsrfViewMiddleware
 from core.models import StoredFile, User, APIKey, DiningRoomMember, Bot, DiningRoom, UploadJob, ResumableUpload, StagedObject, SchedulingAccount
 from core.tasks import dispatch_upload_job, remove_resumable_receipt_bytes
-from core.staging import StagingNotFoundError, StagingError, StagingIntegrityError, get_staging_backend, upload_file_limit
+from core.staging import StagingNotFoundError, StagingError, StagingIntegrityError, get_staging_backend, upload_file_limit, verify_staging_location
 from core.upload_execution import create_attempt_and_outbox, publish_outbox_entry
 from celery.result import AsyncResult
 from core.telegram_utils import (
@@ -571,8 +571,7 @@ def retained_staging_exists(job):
     if not job.staged_object_id:
         return os.path.isfile(job.staged_path)
     source = job.staged_object
-    if source.backend_kind != settings.UPLOAD_STAGING_BACKEND:
-        raise StagingError('Configured storage does not match the retained upload.')
+    verify_staging_location(source)
     try:
         get_staging_backend().stat(source.object_key)
     except StagingNotFoundError:

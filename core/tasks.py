@@ -2,6 +2,7 @@ import os
 import logging
 from celery import shared_task
 from .models import StoredFile, UploadJob, ResumableUpload
+from .staging import StagingConfigurationError, StagingUnavailableError, verify_staging_location
 from .upload_execution import StaleUploadState
 from .telegram_utils import (
     upload_file_via_owned_session_async,
@@ -143,18 +144,22 @@ def schedule_due_upload_retries(limit=50):
 def cleanup_completed_upload_staging(limit=50):
     """Delete only sources whose provider result and database completion are durable."""
     from core.models import StagedObject, UploadJob
-    from core.staging import StagingError, get_staging_backend
+    from core.staging import StagingError, StagingNotFoundError, get_staging_backend
 
     backend = get_staging_backend()
     cleaned = delayed = 0
     sources = StagedObject.objects.select_related('upload_job').filter(
         state=StagedObject.STATE_CLEANUP_PENDING,
+        backend_kind=settings.UPLOAD_STAGING_BACKEND,
+        storage_domain=settings.UPLOAD_STAGING_DOMAIN,
         upload_job__status=UploadJob.STATUS_SUCCESS,
         upload_job__stored_file__isnull=False,
     ).order_by('cleanup_requested_at')[:limit]
     for source in sources:
         try:
             backend.delete(source.object_key)
+        except StagingNotFoundError:
+            pass  # The previous cleanup may have removed the object before its database commit.
         except StagingError as exc:
             delayed += 1
             source.cleanup_evidence = {**source.cleanup_evidence, 'last_error': str(exc)}
@@ -256,6 +261,25 @@ def build_upload_success_payload(stored_file):
     }
 
 
+def record_pre_send_failure(claim, error):
+    from core.upload_execution import mark_attempt_confirmed_failure
+
+    if isinstance(error, StagingUnavailableError):
+        return mark_attempt_confirmed_failure(
+            claim, reason_code='staging_provider_unavailable',
+            message='The staging service could not be reached before transfer.',
+        )
+    if isinstance(error, StagingConfigurationError):
+        return mark_attempt_confirmed_failure(
+            claim, reason_code='staging_configuration_mismatch',
+            message='The worker staging configuration needs attention.', retry_eligible=False,
+        )
+    return mark_attempt_confirmed_failure(
+        claim, reason_code='staging_verification_failed',
+        message='Staged upload content could not be verified.', retry_eligible=False,
+    )
+
+
 def dispatch_upload_job(upload_job, *, task_id=None):
     """
     Route an UploadJob to the correct Celery task without changing the public
@@ -326,6 +350,7 @@ def upload_bot_file_task(self, upload_job_id, claim=None):
             attempt = UploadAttempt.objects.get(pk=claim.attempt_id)
             heartbeat = start_attempt_heartbeat(attempt.pk, attempt.worker_id)
             if upload_job.staged_object_id:
+                verify_staging_location(upload_job.staged_object)
                 file_path, is_scratch = materialize_for_transfer(
                     get_staging_backend(), upload_job.staged_object.object_key,
                     suffix=os.path.splitext(upload_job.original_filename)[1],
@@ -423,14 +448,8 @@ def upload_bot_file_task(self, upload_job_id, claim=None):
             except Exception:
                 logger.exception("Unable to record uncertain bot outcome job_id=%s", upload_job_id)
         elif claim:
-            from core.upload_execution import mark_attempt_confirmed_failure
             try:
-                mark_attempt_confirmed_failure(
-                    claim,
-                    reason_code='staging_verification_failed',
-                    message='Staged upload content could not be verified.',
-                    retry_eligible=False,
-                )
+                record_pre_send_failure(claim, e)
             except Exception:
                 logger.exception("Unable to record pre-send bot failure job_id=%s", upload_job_id)
         else:
@@ -473,6 +492,7 @@ def upload_large_file_task(self, upload_job_id, claim=None):
             attempt = UploadAttempt.objects.get(pk=claim.attempt_id)
             heartbeat = start_attempt_heartbeat(attempt.pk, attempt.worker_id)
             if upload_job.staged_object_id:
+                verify_staging_location(upload_job.staged_object)
                 file_path, is_scratch = materialize_for_transfer(
                     get_staging_backend(), upload_job.staged_object.object_key,
                     suffix=os.path.splitext(upload_job.original_filename)[1],
@@ -539,14 +559,8 @@ def upload_large_file_task(self, upload_job_id, claim=None):
             except Exception:
                 logger.exception("Unable to record uncertain large upload outcome job_id=%s", upload_job_id)
         elif claim:
-            from core.upload_execution import mark_attempt_confirmed_failure
             try:
-                mark_attempt_confirmed_failure(
-                    claim,
-                    reason_code='staging_verification_failed',
-                    message='Staged upload content could not be verified.',
-                    retry_eligible=False,
-                )
+                record_pre_send_failure(claim, e)
             except Exception:
                 logger.exception("Unable to record pre-send large failure job_id=%s", upload_job_id)
         else:

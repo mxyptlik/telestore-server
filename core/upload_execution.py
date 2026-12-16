@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from random import uniform
 from typing import Iterable, Optional
 from uuid import UUID, uuid4
 import os
@@ -662,21 +663,30 @@ def mark_attempt_confirmed_failure(claim: AttemptClaim, *, reason_code: str, mes
     """Record a confirmed non-delivery failure and schedule bounded retry work."""
     now = timezone.now()
     with transaction.atomic():
-        attempt = UploadAttempt.objects.select_for_update().select_related('upload_job').get(pk=claim.attempt_id)
+        attempt = UploadAttempt.objects.select_for_update().get(pk=claim.attempt_id)
         if attempt.ownership_token != claim.ownership_token or attempt.generation != claim.generation:
             raise StaleUploadState('Attempt ownership is stale')
-        job = attempt.upload_job
-        if retry_eligible:
-            retry_after = now + timedelta(seconds=5)
+        job = UploadJob.objects.select_for_update().get(pk=attempt.upload_job_id)
+        if (job.current_attempt_id != attempt.pk or job.phase != UploadJob.PHASE_TRANSFERRING
+                or attempt.outcome != UploadAttempt.OUTCOME_PENDING):
+            raise StaleUploadState('Attempt is no longer awaiting a provider outcome')
+        retry_after = None
+        delays = settings.UPLOAD_RETRY_DELAYS_SECONDS
+        if retry_eligible and 1 <= attempt.attempt_number <= len(delays):
+            jitter = settings.UPLOAD_RETRY_JITTER_RATIO
+            delay = max(1, delays[attempt.attempt_number - 1] * uniform(1 - jitter, 1 + jitter))
+            scheduled = now + timedelta(seconds=delay)
+            if scheduled <= job.created_at + timedelta(seconds=settings.UPLOAD_RETRY_WINDOW_SECONDS):
+                retry_after = scheduled
+        if retry_after:
             phase = UploadJob.PHASE_RETRY_WAIT
             status = UploadJob.STATUS_PENDING
         else:
-            retry_after = None
             phase = UploadJob.PHASE_FAILED
             status = UploadJob.STATUS_FAILED
         attempt.outcome = UploadAttempt.OUTCOME_CONFIRMED_FAILURE
         attempt.outcome_code = reason_code
-        attempt.retry_eligible = retry_eligible
+        attempt.retry_eligible = retry_after is not None
         attempt.retry_after_at = retry_after
         attempt.finished_at = now
         attempt.save(update_fields=[

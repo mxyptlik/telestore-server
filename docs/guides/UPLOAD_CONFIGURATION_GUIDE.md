@@ -85,7 +85,7 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 | `UPLOAD_HEARTBEAT_SECONDS` | 20 | How often a live transfer renews leases. | Keep comfortably below `UPLOAD_LEASE_SECONDS`. |
 | `UPLOAD_RETRY_DELAYS_SECONDS` | `5,15,45` | Delays for confirmed retryable failures. | Do not use for uncertain provider outcomes. |
 | `UPLOAD_RETRY_JITTER_RATIO` | 0.2 | Random retry-delay spread. | Prevents retry stampedes. |
-| `UPLOAD_RETRY_WINDOW_SECONDS` | 900 | Time window for automatic confirmed-failure retry. | Choose a user-visible recovery window. |
+| `UPLOAD_RETRY_WINDOW_SECONDS` | 900 | Time window from upload acceptance for scheduling automatic retries. Each delay in the retry list permits one additional attempt. | Choose a user-visible recovery window. |
 | `UPLOAD_RECONCILE_DELAYS_SECONDS` | `10,30,60,120,300` | Timetable for checking uncertain Telegram outcomes. | Keep bounded; review follows unresolved work. |
 | `UPLOAD_REVIEW_AFTER_SECONDS` | 900 | Age at which unresolved outcome requires review. | Set for operational response capability. |
 | `UPLOAD_PROGRESS_INTERVAL_SECONDS` | 2 | Intended progress publication cadence. | Reserved for the telemetry work still outstanding. |
@@ -110,6 +110,8 @@ S3 staging is implemented for arbitrary file bytes. TeleStore streams the object
 bounded worker scratch before passing it to a Telegram transport that requires a file
 path. It does not silently fall back from S3 to local disk: silently changing storage
 domains could send a job to a worker that cannot read its bytes.
+
+Set the same `UPLOAD_STAGING_DOMAIN` on the web and workers sharing one staging location. Assign a new domain when changing the bucket, prefix, endpoint, or filesystem store. Drain the old domain's retained attempts and cleanup before retiring it. A worker with a different backend or domain cannot transfer, retry, or delete an older receipt. Temporary S3 read errors before a Telegram send use the bounded retry policy. Missing objects, invalid TLS and permission errors need operator review.
 
 ## 5. Do not make these safety rules configurable
 

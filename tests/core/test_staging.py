@@ -1,5 +1,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 from django.test import SimpleTestCase
 from django.test import override_settings
@@ -9,7 +12,9 @@ from core.staging import (
     S3StagingBackend,
     StagingConfigurationError,
     StagingIntegrityError,
+    StagingError,
     StagingNotFoundError,
+    StagingUnavailableError,
     StagingWriteError,
     UnsupportedStagingBackendError,
     materialize_for_transfer,
@@ -88,6 +93,22 @@ class FilesystemStagingBackendTests(SimpleTestCase):
 
 
 class S3StagingBackendTests(SimpleTestCase):
+    def test_reads_distinguish_outages_missing_keys_and_denied_access(self):
+        client = Mock()
+        backend = S3StagingBackend(bucket='private-staging', client=client)
+        failures = (
+            (EndpointConnectionError(endpoint_url='https://storage.example.test'), StagingUnavailableError),
+            (ClientError({'Error': {'Code': 'SlowDown'}}, 'GetObject'), StagingUnavailableError),
+            (ClientError({'Error': {'Code': 'NoSuchKey'}}, 'GetObject'), StagingNotFoundError),
+            (ClientError({'Error': {'Code': 'AccessDenied'}}, 'GetObject'), StagingError),
+        )
+        for failure, error_type in failures:
+            with self.subTest(error=error_type):
+                client.get_object.side_effect = failure
+                with self.assertRaises(error_type) as caught:
+                    next(backend.read('key'))
+                self.assertIs(type(caught.exception), error_type)
+
     def test_materialized_bytes_must_match_the_original_receipt(self):
         class ObjectBackend:
             def read(self, staged):

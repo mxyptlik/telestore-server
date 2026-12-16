@@ -43,6 +43,10 @@ class StagingNotFoundError(StagingError):
     """A referenced staged object does not exist."""
 
 
+class StagingUnavailableError(StagingError):
+    """A temporary failure prevented reading retained bytes from staging."""
+
+
 class StagingIntegrityError(StagingError):
     """Staged content does not match its expected size or checksum."""
 
@@ -308,6 +312,8 @@ class S3StagingBackend(StagingBackend):
         return StagedObjectStat(key=key, path=Path(key), size_bytes=response['ContentLength'], modified_at_ns=0)
 
     def read(self, staged: StagedReference, chunk_size: int = DEFAULT_CHUNK_SIZE) -> Iterator[bytes]:
+        from botocore.exceptions import BotoCoreError, ClientError, ConnectionError, HTTPClientError, IncompleteReadError, SSLError
+
         if chunk_size <= 0:
             raise StagingConfigurationError('chunk_size must be positive')
         key = staged.key if isinstance(staged, StagedObject) else staged
@@ -318,10 +324,20 @@ class S3StagingBackend(StagingBackend):
                     yield chunk
             finally:
                 body.close()
-        except Exception as exc:
-            if isinstance(exc, StagingError):
-                raise
-            raise StagingNotFoundError(f'Staged object {key!r} was not found') from exc
+        except ClientError as exc:
+            error = exc.response.get('Error', {}).get('Code')
+            status = exc.response.get('ResponseMetadata', {}).get('HTTPStatusCode', 0)
+            if error in {'404', 'NotFound', 'NoSuchKey'}:
+                raise StagingNotFoundError('Staged S3 object was not found') from None
+            if status >= 500 or status == 429 or error in {'SlowDown', 'RequestTimeout', 'Throttling'}:
+                raise StagingUnavailableError('The S3 staging service is temporarily unavailable') from None
+            raise StagingError('Unable to read staged S3 content') from None
+        except SSLError:
+            raise StagingConfigurationError('Could not verify the S3 staging endpoint TLS certificate') from None
+        except (ConnectionError, HTTPClientError, IncompleteReadError):
+            raise StagingUnavailableError('The S3 staging service is temporarily unavailable') from None
+        except BotoCoreError:
+            raise StagingError('Unable to read staged S3 content') from None
 
     def verify(self, staged: StagedReference, *, expected_size: Optional[int] = None, expected_sha256: Optional[str] = None) -> StagedObjectStat:
         if isinstance(staged, StagedObject):
@@ -372,6 +388,12 @@ def get_staging_backend() -> StagingBackend:
             prefix=getattr(settings, 'UPLOAD_STAGING_S3_PREFIX', ''),
         )
     raise StagingConfigurationError(f'Unsupported staging backend {backend_name!r}')
+
+
+def verify_staging_location(source) -> None:
+    if (source.backend_kind != settings.UPLOAD_STAGING_BACKEND
+            or source.storage_domain != settings.UPLOAD_STAGING_DOMAIN):
+        raise StagingConfigurationError('The configured staging location does not match the retained upload.')
 
 
 def materialize_for_transfer(backend: StagingBackend, staged: StagedReference, *, suffix: str = '',
