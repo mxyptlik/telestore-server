@@ -1,6 +1,6 @@
 # TeleStore build status — 23 October 2026
 
-The December 12 repair pass is recorded below. The October checkpoints remain historical.
+The December 16 durability pass ran the 200-case PostgreSQL matrix and exercised live Telegram transfers and replica recovery with synthetic data. See the [case ledger](DURABILITY-CASES.md) and [hosted-release gates](TODO.md#december-16-release-gates). Earlier checkpoints and linked screenshots are historical working records.
 
 Actual React/Django implementation. Source is grouped into local commits and remains undeployed. `frontend/` is the sole web client. Former templates, unused screens, prototype apps and rejected assets are removed; see [parity/cleanup](../../development/FRONTEND.md).
 

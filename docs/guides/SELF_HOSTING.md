@@ -51,7 +51,11 @@ SECURE_SSL_REDIRECT=True
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/telestore
 CELERY_BROKER_URL=redis://127.0.0.1:6379/0
 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/1
+CACHE_URL=redis://127.0.0.1:6379/2
+FEATURE_SIGNUP=False
+FEATURE_GOOGLE_LOGIN=False
 TELEGRAM_SESSION_DIR=/srv/telestore/data/sessions
+UPLOAD_DIRECT_ENABLED=False
 UPLOAD_STAGING_BACKEND=filesystem
 UPLOAD_STAGING_DIR=/srv/telestore/data/staging
 UPLOAD_SCRATCH_DIR=/srv/telestore/data/scratch
@@ -73,11 +77,10 @@ npm run build
 cd ..
 python manage.py migrate
 python manage.py collectstatic --noinput
-python manage.py createsuperuser
 python manage.py sync_bot_from_env
 ```
 
-The last command registers the configured bot(s), calling Telegram when needed. The CLI superuser administers `/owner/`; it is not automatically assigned storage-channel membership. Normal storage accounts register through `/auth/signup/`, which assigns/provisions their room and channel. Provision Telegram access before testing signup.
+The last command registers the configured bot(s), calling Telegram when needed. A fresh database can remain at zero user rows while customer onboarding is paused. Verify it with `python manage.py shell -c "from core.models import User; assert User.objects.count() == 0"` before adding any users. Run `python manage.py createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
 
 For a fork/public site, copy frontend/.env.example to frontend/.env.local and set VITE_REPOSITORY_URL before building. VITE_ values are public build configuration; never put server credentials there.
 

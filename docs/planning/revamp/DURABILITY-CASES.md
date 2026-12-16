@@ -227,11 +227,27 @@ The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actu
 ## Results and fixes
 
 - All 200 planned cases passed on disposable PostgreSQL 16, including all 75 edge cases. The suite recorded four additional passing subtests inside the planned cases.
-- The supplemental SQLite run passed 381 tests. Three PostgreSQL-specific concurrency tests were skipped on SQLite and passed in the PostgreSQL matrix.
+- The final complete PostgreSQL suite passed 389 tests and four subtests.
+- The supplemental SQLite run passed 386 tests and four subtests, including five bot-registration checks. Three PostgreSQL-specific concurrency tests were skipped on SQLite and passed in the PostgreSQL matrix.
 - All 78 frontend tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
 - Two completion requests can pass the same receipt to finalization. A late request now returns the already accepted job if the first request removed the staging file. Once a job is accepted, a failed unlink keeps the receipt eligible for cleanup and leaves the acceptance response intact.
 - Two requests at the same chunk offset produced one committed chunk and one conflict with the authoritative offset. Concurrent reservation against a five-byte account limit admitted one four-byte receipt and rejected the other.
 - The exact 2 GiB receipt was accepted and the 2 GiB plus one byte request was rejected. This check used metadata with an empty receipt file. Separate tests wrote and verified actual 8 MiB browser chunks.
-- The private local environment gained explicit application defaults without changing existing assignments. The example documents the database choice and additional email options. Production will use a fresh database with direct uploads disabled.
+- The private local environment gained explicit application defaults without changing existing assignments. The example documents the database choice, additional email options and optional bot display overrides.
+- Bot registration now emits a safe error on provider failures or malformed responses. It keeps credential-bearing request errors and untrusted provider response bodies out of command output.
 
-Run the matrix from the application root on a disposable PostgreSQL instance by setting `TELESTORE_TEST_POSTGRES_URL` and passing the executable test IDs to pytest. Review the live-provider section separately for deployment evidence.
+Run the matrix from the application root on a disposable PostgreSQL instance by setting `TELESTORE_TEST_POSTGRES_URL` and passing the executable test IDs to pytest.
+
+## Live Telegram staging
+
+The packaged web app, PostgreSQL 16, Redis, both Celery workers and Beat ran against isolated storage and a synthetic account. The migrated PostgreSQL database started with zero users. The drill verified the scoped API key, replayed uploads with identical idempotency keys and compared the returned bytes.
+
+- At the drill's 1 MiB threshold, a 1,048,576-byte upload used the Bot API. It downloaded byte-for-byte and returned the correct six bytes for a range request. The 1,048,577-byte upload used Telethon. It stayed queued while its dedicated worker was unavailable and completed after that worker came online.
+- The live backup wrote a verified Telegram replica. Soft deletion hid the original from download and restoration returned the expected bytes. After physically deleting the synthetic primary, restoration created a replacement from the replica and the SDK download matched SHA-256.
+- The browser HTTP protocol accepted two 8 MiB chunks and a nine-byte tail through the packaged server. HEAD returned each authoritative offset, replaying completion returned the same job, and the 16,777,225-byte Telegram download matched. Four early stream closes left Gunicorn at its original thread counts and staging at zero bytes. This was a short cleanup check. Peak memory and sustained concurrent cancellations remain unmeasured.
+
+The [hosted-release gates](TODO.md#december-16-release-gates) track infrastructure and validation specific to a deployment. The 2 GiB boundary test covers admission metadata. A full-size Telegram transfer and mid-provider-send interruption require separate measurement.
+
+## Public source
+
+The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.

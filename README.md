@@ -19,7 +19,7 @@ TeleStore is a self-hostable file-storage application. Upload, organize, search,
 - Connect your application using the synchronous Python SDK.
 - Operate your deployment through an owner console with recorded usage, transfer activity, incidents and backup controls.
 
-The project is under active development. Core storage flows are implemented; full observability, live-provider recovery drills and deployment/load validation remain ongoing. See the [current status](docs/planning/revamp/BUILD-STATUS.md) and [remaining work](docs/planning/revamp/TODO.md).
+See the [durability test results](docs/planning/revamp/DURABILITY-CASES.md) and [remaining hosted-release work](docs/planning/revamp/TODO.md#december-16-release-gates).
 
 ## Try the web app
 
