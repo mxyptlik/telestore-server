@@ -19,6 +19,13 @@ afterEach(() => {
   vi.unstubAllEnvs(); vi.clearAllMocks();
 });
 
+it('discloses Telegram file storage before password registration', () => {
+  vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '');
+  render(<MemoryRouter><SignupPage /></MemoryRouter>);
+
+  expect(screen.getByText('TeleStore stores your uploaded files in Telegram channels.')).toBeVisible();
+});
+
 for (const [label, Page] of [['login', LoginPage], ['signup', SignupPage]] as const) {
   it(`${label}: shows a disabled pending option without loading Google when no ID is supplied`, () => {
     vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '');
@@ -35,6 +42,7 @@ for (const [label, Page] of [['login', LoginPage], ['signup', SignupPage]] as co
     window.google = { accounts: { id: { initialize, renderButton } } };
     const script = document.createElement('script'); script.dataset.googleIdentity = 'true'; document.head.appendChild(script);
     render(<MemoryRouter><Page /></MemoryRouter>);
+    expect(screen.getByText('TeleStore stores your uploaded files in Telegram channels.')).toBeVisible();
     await waitFor(() => expect(renderButton).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: 'Continue with Google — coming soon' })).toBeNull();
     const options = initialize.mock.calls[0][0];

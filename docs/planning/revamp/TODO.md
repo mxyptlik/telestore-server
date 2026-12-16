@@ -128,6 +128,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Verify the staging PostgreSQL database has zero user rows immediately following migrations and before creating the isolated test fixture.
 - [x] Publish and verify anonymous Git access to the new MIT-licensed server and Python SDK repositories. Build the SDK wheel and source archive.
 - [ ] Provision a fresh database on the intended hosting platform. Verify zero account rows after migrations, disable password and Google registration, and validate HTTPS and deployment settings on that platform.
-- [ ] Measure performance and resource use at the intended concurrency and transfer limits, including sustained cancellations and worker termination during provider I/O.
+- [x] Round-trip the exact 2 GiB boundary through the packaged stack and local simulator. Measure concurrent cancellations and verify fencing after terminating a worker during provider I/O.
+- [ ] Validate the target proxy and measure actual Telegram performance at the hosted upload limit and expected concurrency. Repeat the cancellation and worker-interruption drills against the intended deployment.
 - [ ] Finalize hosted-service disclosures and provider terms review before accepting customer files.
 - [ ] Confirm revocation for any historical Telegram sessions and rotation for exposed credentials. Keep the legacy repository private.

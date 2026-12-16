@@ -176,7 +176,11 @@ export default function LoginPage() {
 
         <div className="auth-card auth-card-wide animate">
           <h2 className="auth-title">Welcome back</h2>
-          <p className="auth-subtitle">Sign in to your account.</p>
+          <p className="auth-subtitle">
+            {import.meta.env.VITE_GOOGLE_CLIENT_ID
+              ? 'TeleStore stores your uploaded files in Telegram channels.'
+              : 'Sign in to your account.'}
+          </p>
 
           <form className="auth-form" onSubmit={onSubmit} noValidate>
             {readGlobalError(errors) && (

@@ -122,6 +122,8 @@ Terminate TLS at the trusted proxy. Forward application requests to127.0.0.1:800
 
 Django's production settings use secure cookies and HTTPS redirects. Only trust forwarded scheme headers from your proxy; do not expose the application upstream directly to untrusted clients. This project does not install a TLS certificate or a proxy configuration for your domain.
 
+Upload completion copies and hashes the staged bytes before acknowledging the job. The Docker and Procfile commands give Gunicorn up to 600 seconds. Set `WEB_CONCURRENCY` in the service environment and measure simultaneous completions and downloads on the target host. Size the proxy's upstream timeout from the measured completion time at your upload limit.
+
 ## Container image
 
 ```bash
@@ -139,7 +141,7 @@ An incomplete room provision can be resumed with `python manage.py resume_room_p
 The image defaults to PostgreSQL 16 client tools. If your server uses another major version, set `--build-arg POSTGRES_MAJOR=<server-major>` and exercise dump and restore against that version. The image obtains versioned client packages from the PostgreSQL project’s signed Debian repository.
 
 1. Run `python manage.py check --deploy` and resolve findings for your environment.
-2. Sign up a normal account; ensure its storage membership and channels are created.
+2. In staging, sign up a synthetic account and confirm that its storage membership and channels are created. Use a fresh database with both registration paths disabled for a production deployment that must start with zero users.
 3. Upload a small file and wait for authoritative success, then a representative larger file; verify both queues.
 4. Download and compare bytes/hash; exercise HTTP ranges. Test signed sharing, expiry and revocation.
 5. Test metadata search/move/rename/star, Trash and a provider-verified private restore.
@@ -147,6 +149,14 @@ The image defaults to PostgreSQL 16 client tools. If your server uses another ma
 7. Configure and rehearse backups/restoration using [backup recovery](BACKUP_RECOVERY.md), then enable any intended schedules/alert destinations.
 
 The local preview fixture and unit tests do not prove provider delivery. See [operations](../../operations/README.md) for metric definitions, coverage, heartbeat scope and remaining collectors.
+
+## Disclose hosted storage before onboarding
+
+Account creation tells users that Telegram channels hold uploaded files. A hosted deployment also needs a published privacy policy and a contact for data requests. Document the operator, which data the deployment stores, why it stores that data, how it handles access and erasure requests, and the actual retention periods. Review the hosted use and disclosures against the [Telegram API terms](https://core.telegram.org/api/terms) and [Bot developer terms](https://telegram.org/tos/bot-developers).
+
+- Identify the configured storage providers. PostgreSQL holds account and file metadata, Telegram holds primary file bytes and configured replicas, and the selected staging backend holds temporary upload bytes. Include database snapshots and any offsite storage in the retention inventory.
+- Distinguish Trash from permanent deletion. A trashed file is hidden and can remain recoverable for `BACKUP_RECOVERY_DAYS`. With `BACKUP_RETAIN_FINAL_COPY_AFTER_EXPIRY=True`, the service retains the final copy after that window. With the setting disabled, eligible files still require an explicit purge.
+- Test the deletion procedure on synthetic data. Account for retained snapshots and uncertain provider outcomes before publishing an erasure commitment.
 
 ## Update and roll back
 

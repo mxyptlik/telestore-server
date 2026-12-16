@@ -415,17 +415,6 @@ def check_channel_availability(chat_id):
     finally:
         loop.close()
 
-def upload_file_to_telegram_with_link(file_url, mime_type, bot_token, chat_id):
-    api_url = telegram_bot_api_url(bot_token, 'sendDocument')
-    data = {'chat_id': chat_id}
-    files = {'document': ('file', requests.get(file_url, timeout=TELEGRAM_HTTP_TIMEOUT).content, mime_type)}
-    response = requests.post(api_url, data=data, files=files, timeout=TELEGRAM_HTTP_TIMEOUT)
-    response_json = response.json()
-    if response.status_code == 200 and response_json.get('ok'):
-        return response_json['result']['document']['file_id']
-    else:
-        raise Exception(f"Failed to upload file: {response_json.get('description')}")
-
 def _raise_for_telegram_response(response):
     try:
         payload = response.json()

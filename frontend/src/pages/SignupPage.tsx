@@ -185,7 +185,7 @@ export default function SignupPage() {
 
         <div className="auth-card auth-card-wide animate">
           <h2 className="auth-title">Create an account</h2>
-          <p className="auth-subtitle">Your files, together.</p>
+          <p className="auth-subtitle">TeleStore stores your uploaded files in Telegram channels.</p>
 
           <form className="auth-form" onSubmit={onSubmit} noValidate>
             {readGlobalError(errors) && (

@@ -229,12 +229,13 @@ The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actu
 - All 200 planned cases passed on disposable PostgreSQL 16, including all 75 edge cases. The suite recorded four additional passing subtests inside the planned cases.
 - The final complete PostgreSQL suite passed 389 tests and four subtests.
 - The supplemental SQLite run passed 386 tests and four subtests, including five bot-registration checks. Three PostgreSQL-specific concurrency tests were skipped on SQLite and passed in the PostgreSQL matrix.
-- All 78 frontend tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
+- All 79 frontend tests passed. TypeScript, lint, the production frontend build, and Django migration drift passed.
 - Two completion requests can pass the same receipt to finalization. A late request now returns the already accepted job if the first request removed the staging file. Once a job is accepted, a failed unlink keeps the receipt eligible for cleanup and leaves the acceptance response intact.
 - Two requests at the same chunk offset produced one committed chunk and one conflict with the authoritative offset. Concurrent reservation against a five-byte account limit admitted one four-byte receipt and rejected the other.
 - The exact 2 GiB receipt was accepted and the 2 GiB plus one byte request was rejected. This check used metadata with an empty receipt file. Separate tests wrote and verified actual 8 MiB browser chunks.
 - The private local environment gained explicit application defaults without changing existing assignments. The example documents the database choice, additional email options and optional bot display overrides.
 - Bot registration now emits a safe error on provider failures or malformed responses. It keeps credential-bearing request errors and untrusted provider response bodies out of command output.
+- Password and Google account creation now disclose that uploaded files are stored in Telegram channels. The self-hosting guide explains the operator's storage and retention disclosures. The unused URL-to-Telegram upload helper was removed after checking that the server and SDK had no callers.
 
 Run the matrix from the application root on a disposable PostgreSQL instance by setting `TELESTORE_TEST_POSTGRES_URL` and passing the executable test IDs to pytest.
 
@@ -248,7 +249,16 @@ The packaged web app, PostgreSQL 16, Redis, both Celery workers and Beat ran aga
 - After expiring the synthetic recovery windows in staging, permanent deletion removed all three Telegram primaries and the tracked backup replica. Telegram returned no message for each tracked copy.
 - Django's deployment check passed in the packaged container with HTTPS, secure cookies, closed registration and direct uploads disabled. This check used production-like settings on staging.
 
-The [hosted-release gates](TODO.md#december-16-release-gates) track infrastructure and validation specific to a deployment. The 2 GiB boundary test covers admission metadata. A full-size Telegram transfer and mid-provider-send interruption require separate measurement.
+The [hosted-release gates](TODO.md#december-16-release-gates) track infrastructure and validation specific to a deployment.
+
+## Packaged stress drill
+
+The packaged stack ran on an isolated Docker network with PostgreSQL 16, Redis, Beat, Celery, four Gunicorn workers and a local Bot API simulator. The simulator read a shared staging file using the Local Bot API file-URI contract. The cluster used synthetic credentials and could not reach Telegram.
+
+- Submitted 256 real 8 MiB chunks, finalized the exact 2 GiB file, downloaded all 2,147,483,648 bytes and matched SHA-256. An additional byte was rejected at admission. A full-size transfer through Telegram and the production reverse proxy remains unverified.
+- Closed 64 downloads after 4 KiB, with up to four requests active at once. Telemetry recorded one completed full download, 64 aborts and zero failures. Gunicorn had five threads before, during and after the drill. The receipt and staging directories drained to zero bytes. Aggregate Gunicorn RSS from the cold run was approximately 350 MiB before, 467 MiB at peak and 430 MiB after. Three further batches of 64 cancellations left the thread count at five. Warmed proportional set size moved from 377,959 KiB to 379,426 KiB in this short run.
+- Stopped the Celery worker with SIGKILL after the simulator persisted a synthetic file and before it returned a receipt. Lease expiry fenced the worker and released capacity. The staged object remained on disk, the job entered staff review with retry disabled, and idempotent replay returned the original job. The simulator saw one send for the interrupted file. The replacement worker completed a separate upload.
+- The Procfile now uses the same 600-second Gunicorn timeout as the Docker entry point. Large completions copy and hash bytes before responding. The target proxy timeout and Gunicorn concurrency need validation at deployment.
 
 ## Public source
 
