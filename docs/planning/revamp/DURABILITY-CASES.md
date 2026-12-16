@@ -245,6 +245,8 @@ The packaged web app, PostgreSQL 16, Redis, both Celery workers and Beat ran aga
 - At the drill's 1 MiB threshold, a 1,048,576-byte upload used the Bot API. It downloaded byte-for-byte and returned the correct six bytes for a range request. The 1,048,577-byte upload used Telethon. It stayed queued while its dedicated worker was unavailable and completed after that worker came online.
 - The live backup wrote a verified Telegram replica. Soft deletion hid the original from download and restoration returned the expected bytes. After physically deleting the synthetic primary, restoration created a replacement from the replica and the SDK download matched SHA-256.
 - The browser HTTP protocol accepted two 8 MiB chunks and a nine-byte tail through the packaged server. HEAD returned each authoritative offset, replaying completion returned the same job, and the 16,777,225-byte Telegram download matched. Four early stream closes left Gunicorn at its original thread counts and staging at zero bytes. This was a short cleanup check. Peak memory and sustained concurrent cancellations remain unmeasured.
+- After expiring the synthetic recovery windows in staging, permanent deletion removed all three Telegram primaries and the tracked backup replica. Telegram returned no message for each tracked copy.
+- Django's deployment check passed in the packaged container with HTTPS, secure cookies, closed registration and direct uploads disabled. This check used production-like settings on staging.
 
 The [hosted-release gates](TODO.md#december-16-release-gates) track infrastructure and validation specific to a deployment. The 2 GiB boundary test covers admission metadata. A full-size Telegram transfer and mid-provider-send interruption require separate measurement.
 
