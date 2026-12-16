@@ -60,6 +60,61 @@ class UserClientOwnershipTests(SimpleTestCase):
 
     @patch("core.telegram_utils.SessionFileLock")
     @patch("core.telegram_utils.TelegramClient")
+    def test_transport_failure_still_closes_the_client_before_unlocking(self, telegram_client, lock_class):
+        lock = lock_class.return_value
+        lock.acquire.return_value = lock
+        client = telegram_client.return_value
+        client.connect = AsyncMock()
+        client.is_user_authorized = AsyncMock(return_value=True)
+        client.is_connected.return_value = False
+
+        async def close():
+            lock.release.assert_not_called()
+
+        client.disconnect = AsyncMock(side_effect=close)
+
+        async def scenario():
+            acquired_client = await get_user_client()
+            await disconnect_client(acquired_client)
+
+        self._run(scenario())
+        client.disconnect.assert_awaited_once()
+        lock.release.assert_called_once()
+
+    @patch("core.telegram_utils.SessionFileLock")
+    @patch("core.telegram_utils.TelegramClient")
+    def test_cancelled_disconnect_waits_for_client_cleanup_before_unlocking(self, telegram_client, lock_class):
+        lock = lock_class.return_value
+        lock.acquire.return_value = lock
+        client = telegram_client.return_value
+        client.connect = AsyncMock()
+        client.is_user_authorized = AsyncMock(return_value=True)
+
+        async def scenario():
+            acquired_client = await get_user_client()
+            closing = asyncio.Event()
+            finish = asyncio.Event()
+
+            async def close():
+                closing.set()
+                await finish.wait()
+
+            client.disconnect = AsyncMock(side_effect=close)
+            cleanup = asyncio.create_task(disconnect_client(acquired_client))
+            await closing.wait()
+            cleanup.cancel()
+            await asyncio.sleep(0)
+            lock.release.assert_not_called()
+            finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await cleanup
+
+        self._run(scenario())
+        client.disconnect.assert_awaited_once()
+        lock.release.assert_called_once()
+
+    @patch("core.telegram_utils.SessionFileLock")
+    @patch("core.telegram_utils.TelegramClient")
     def test_start_failure_releases_lock(self, telegram_client, lock_class):
         lock = MagicMock()
         lock.acquire.return_value = lock

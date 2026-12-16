@@ -133,13 +133,15 @@ class SessionFileLock:
 async def disconnect_client(client):
     """Disconnect real clients and test doubles without leaking coroutines."""
     try:
-        connected = client.is_connected()
-        if inspect.isawaitable(connected):
-            connected = await connected
-        if connected:
-            result = client.disconnect()
-            if inspect.isawaitable(result):
-                await result
+        # Telethon still owns background tasks and session state when its socket is down.
+        result = client.disconnect()
+        if inspect.isawaitable(result):
+            closing = asyncio.ensure_future(result)
+            try:
+                await asyncio.shield(closing)
+            except asyncio.CancelledError:
+                await closing
+                raise
     finally:
         with _client_session_locks_guard:
             session_lock = _client_session_locks.pop(id(client), None)
