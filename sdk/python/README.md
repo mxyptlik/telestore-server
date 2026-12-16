@@ -47,7 +47,7 @@ finished = client.wait_for_upload(job["task_id"])
 
 `upload_async()` submits a background server job. Retry eligible failed staged jobs with `client.retry_upload(upload_id)` without resending the source. Upload errors can include `task_id` and `upload_id` for inspection. On a server that supports upload idempotency, call `client.get_upload_request_status(error.idempotency_key)` after a connection interruption. To replay the request, reuse that UUID, filename and bytes with the creating API key. Additional helpers include `upload_text()`, `upload_json()` and `upload_image()`.
 
-The client checks the application's 2 GiB ceiling; effective provider and deployment limits may be lower. Upload timeouts and polling are configurable:
+The client checks the application's 2 GiB ceiling. New TeleStore servers default to a 2,000 MiB upload limit for standard Telegram accounts, and operators can configure a lower limit. A smaller deployment limit is reported as an `UploadError`. Upload timeouts and polling are configurable:
 
 ```python
 client = TeleStoreClient(

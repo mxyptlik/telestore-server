@@ -12,6 +12,7 @@ os.environ.update({
     'TELEGRAM_BOT_TOKEN': '123456:test-token', 'TELEGRAM_BOT_TOKENS': '',
     'GOOGLE_CLIENT_ID': 'google-client-id', 'GOOGLE_CLIENT_IDS': 'google-client-id',
     'UPLOAD_STAGING_DIR': _runtime.name,
+    'UPLOAD_MAX_FILE_BYTES': str(2000 * 1024 ** 2),
     'UPLOAD_RESUMABLE_DIR': os.path.join(_runtime.name, 'receipts'),
     'UPLOAD_SCRATCH_DIR': os.path.join(_runtime.name, 'scratch'),
     'DATABASE_BACKUP_DIR': os.path.join(_runtime.name, 'backups'),

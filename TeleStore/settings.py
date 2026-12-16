@@ -226,6 +226,7 @@ UPLOAD_STAGING_S3_SECRET_ACCESS_KEY = config('UPLOAD_STAGING_S3_SECRET_ACCESS_KE
 # conservative until staging, leases and worker registration are deployed together.
 UPLOAD_DIRECT_ENABLED = config('UPLOAD_DIRECT_ENABLED', default=False, cast=bool)
 UPLOAD_DIRECT_MAX_BYTES = config('UPLOAD_DIRECT_MAX_BYTES', default=5 * 1024 ** 2, cast=int)
+UPLOAD_MAX_FILE_BYTES = config('UPLOAD_MAX_FILE_BYTES', default=2000 * 1024 ** 2, cast=int)
 UPLOAD_WAIT_MAX_SECONDS = config('UPLOAD_WAIT_MAX_SECONDS', default=15, cast=int)
 UPLOAD_GLOBAL_CONCURRENCY = config('UPLOAD_GLOBAL_CONCURRENCY', default=4, cast=int)
 UPLOAD_WORKER_CONCURRENCY = config('UPLOAD_WORKER_CONCURRENCY', default=2, cast=int)
@@ -255,6 +256,7 @@ TELEGRAM_SESSION_TRANSFER_CONCURRENCY = config(
     'TELEGRAM_SESSION_TRANSFER_CONCURRENCY', default=2, cast=int,
 )
 _upload_positive_values = {
+    'UPLOAD_MAX_FILE_BYTES': UPLOAD_MAX_FILE_BYTES,
     'UPLOAD_STAGING_MAX_BYTES': UPLOAD_STAGING_MAX_BYTES,
     'UPLOAD_SCRATCH_MAX_BYTES': UPLOAD_SCRATCH_MAX_BYTES,
     'UPLOAD_DISK_MIN_FREE_BYTES': UPLOAD_DISK_MIN_FREE_BYTES,
@@ -287,6 +289,8 @@ _upload_positive_values = {
 }
 if any(value <= 0 for value in _upload_positive_values.values()):
     raise ValueError('Upload execution limits must be positive')
+if UPLOAD_MAX_FILE_BYTES > 2 * 1024 ** 3:
+    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed the TeleStore client ceiling of 2 GiB')
 if UPLOAD_HEARTBEAT_SECONDS >= UPLOAD_LEASE_SECONDS:
     raise ValueError('UPLOAD_HEARTBEAT_SECONDS must be lower than UPLOAD_LEASE_SECONDS')
 if UPLOAD_STAGING_BACKEND not in {'filesystem', 's3'}:

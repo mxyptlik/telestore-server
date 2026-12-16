@@ -527,6 +527,24 @@ def pending_upload_response(upload_job, task, message="Upload staged and process
     }, status=202)
 
 
+def upload_size_rejection(file_size):
+    if file_size <= 0:
+        return JsonResponse({
+            'status': 'error',
+            'code': 'file_empty',
+            'error': 'Choose a file with at least one byte.',
+        }, status=400)
+    limit = settings.UPLOAD_MAX_FILE_BYTES
+    if file_size <= limit:
+        return None
+    return JsonResponse({
+        'status': 'error',
+        'code': 'file_size_limit',
+        'error': f'This deployment allows uploads of up to {limit:,} bytes.',
+        'max_file_bytes': limit,
+    }, status=400)
+
+
 def retained_staging_exists(job):
     if not job.staged_object_id:
         return os.path.isfile(job.staged_path)
@@ -674,13 +692,10 @@ def upload_file_view(request):
     
     uploaded_file = request.FILES['file']
     
-    # Check file size (2GB limit for Telegram)
     file_size = uploaded_file.size
-    if file_size > 2 * 1024 * 1024 * 1024:  # 2GB in bytes
-        return JsonResponse({
-            "error": "File size exceeds the 2GB Telegram limit",
-            "status": "error"
-        }, status=400)
+    rejection = upload_size_rejection(file_size)
+    if rejection is not None:
+        return rejection
     
     # Get user's dining room and channel
     try:
@@ -839,11 +854,9 @@ def upload_file_session_view(request):
 
     uploaded_file = request.FILES['file']
     file_size = uploaded_file.size
-    if file_size > 2 * 1024 * 1024 * 1024:
-        return JsonResponse({
-            "error": "File size exceeds the 2GB Telegram limit",
-            "status": "error"
-        }, status=400)
+    rejection = upload_size_rejection(file_size)
+    if rejection is not None:
+        return rejection
 
     try:
         dining_member = DiningRoomMember.objects.get(user=user)
@@ -912,8 +925,11 @@ def create_resumable_upload(request):
         expected_size = int(payload['size_bytes'])
     except (KeyError, TypeError, ValueError):
         return JsonResponse({'error': 'filename and size_bytes are required', 'status': 'error'}, status=400)
-    if not filename or len(filename) > 255 or expected_size <= 0 or expected_size > 2 * 1024 ** 3:
+    if not filename or len(filename) > 255:
         return JsonResponse({'error': 'Invalid upload filename or size', 'status': 'error'}, status=400)
+    rejection = upload_size_rejection(expected_size)
+    if rejection is not None:
+        return rejection
     try:
         channel = _resumable_channel_for_user(request.user)
     except PermissionError as exc:

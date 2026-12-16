@@ -10,6 +10,7 @@ export type SessionUser = {
 export type SessionResponse = {
   authenticated: boolean;
   user: SessionUser | null;
+  upload_max_file_bytes?: number;
   preferences?: {
     theme: 'light' | 'dark' | 'system';
     reduced_motion: boolean;

@@ -76,7 +76,7 @@ export default function App() {
       queryClient.clear();
     }
     identity.current = account;
-    setUploadAccount(account);
+    setUploadAccount(account, data.upload_max_file_bytes);
     setTransferAccount(account);
     setUser(data.authenticated ? data.user : null);
     if (data.preferences) {

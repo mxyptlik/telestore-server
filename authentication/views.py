@@ -179,6 +179,7 @@ def session_status_view(request):
                 'full_name': request.user.full_name,
                 'is_superuser': request.user.is_superuser,
             },
+            'upload_max_file_bytes': settings.UPLOAD_MAX_FILE_BYTES,
             'preferences': _preferences(request),
             })
     else:

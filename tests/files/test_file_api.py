@@ -50,6 +50,22 @@ class UploadAndDownloadTests(TestCase):
 	def _headers(self):
 		return {"HTTP_X_API_KEY": self.raw_api_key}
 
+	@override_settings(UPLOAD_MAX_FILE_BYTES=2)
+	@patch('files.views.create_upload_job')
+	def test_both_multipart_routes_enforce_the_deployment_limit_before_staging(self, stage):
+		self.client.force_login(self.user)
+		session = self.client.get('/auth/session/').json()
+		self.assertEqual(session['upload_max_file_bytes'], 2)
+		for route, headers in (('/files/upload/', self._headers()), ('/files/upload/session/', {})):
+			for data, code in ((b'', 'file_empty'), (b'abc', 'file_size_limit')):
+				with self.subTest(route=route, code=code):
+					response = self.client.post(route, {'file': SimpleUploadedFile('x.bin', data)}, **headers)
+					self.assertEqual(response.status_code, 400)
+					self.assertEqual(response.json()['code'], code)
+					if data:
+						self.assertEqual(response.json()['max_file_bytes'], 2)
+		stage.assert_not_called()
+
 	@patch('files.views.dispatch_upload_job')
 	def test_idempotency_key_stages_once_and_rejects_different_content(self, dispatch):
 		from unittest.mock import Mock

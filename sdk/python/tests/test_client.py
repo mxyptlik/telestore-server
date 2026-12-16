@@ -137,6 +137,21 @@ class TestUpload:
                 client.upload(sample_file)
 
     @resp_mock.activate
+    def test_upload_reports_a_lower_deployment_limit_without_retrying(self, client: TeleStoreClient) -> None:
+        message = "This deployment allows uploads of up to 2 bytes."
+        resp_mock.add(
+            resp_mock.POST, UPLOAD_URL,
+            json={"code": "file_size_limit", "error": message, "max_file_bytes": 2},
+            status=400,
+        )
+
+        with pytest.raises(UploadError) as rejected:
+            client.upload(b"abc", filename="file.bin")
+
+        assert str(rejected.value) == message
+        assert len(resp_mock.calls) == 1
+
+    @resp_mock.activate
     def test_upload_auth_error_on_401(self, client: TeleStoreClient, sample_bytes: bytes) -> None:
         resp_mock.add(resp_mock.POST, UPLOAD_URL, json={"error": "Unauthorized"}, status=401)
 

@@ -44,7 +44,7 @@ class ReceiptBoundaryTests(TestCase):
                 self.assertEqual(receipt.received_size_bytes, 4 if expected == 200 else 0)
             self.assertEqual(path.read_bytes(), b'abcd')
 
-    @override_settings(UPLOAD_USER_ACTIVE_BYTES=2 * 1024**3)
+    @override_settings(UPLOAD_USER_ACTIVE_BYTES=2 * 1024**3, UPLOAD_MAX_FILE_BYTES=2 * 1024**3)
     def test_exact_two_gib_receipt_is_admitted_but_one_byte_over_is_rejected(self):
         with TemporaryDirectory() as directory, override_settings(UPLOAD_RESUMABLE_DIR=directory):
             with patch('files.views._resumable_channel_for_user', return_value=self.channel):
@@ -54,6 +54,16 @@ class ReceiptBoundaryTests(TestCase):
                     self.assertEqual(create_resumable_upload(request).status_code, expected)
             self.assertEqual(ResumableUpload.objects.count(), 1)
             self.assertEqual(next(Path(directory).iterdir()).stat().st_size, 0)
+
+    def test_standard_telegram_limit_accepts_exact_boundary_and_rejects_one_more_byte(self):
+        limit = 4000 * 512 * 1024
+        with TemporaryDirectory() as directory, override_settings(UPLOAD_RESUMABLE_DIR=directory):
+            with patch('files.views._resumable_channel_for_user', return_value=self.channel):
+                for size, expected_status in ((limit + 1, 400), (limit, 201)):
+                    request = RequestFactory().post('/', {'size_bytes': size, 'filename': 'drill.bin'})
+                    request.user = self.user
+                    self.assertEqual(create_resumable_upload(request).status_code, expected_status)
+            self.assertEqual(ResumableUpload.objects.get().expected_size_bytes, limit)
 
     def test_finalization_ack_survives_unlink_failure_and_cleaner_keeps_job(self):
         with TemporaryDirectory() as directory:

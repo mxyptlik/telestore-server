@@ -51,6 +51,7 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 
 | Setting | Default | What it controls | Change it when |
 | --- | ---: | --- | --- |
+| `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Maximum file size accepted by new uploads. The browser reads it from the session response. | Raise only after checking the configured Telegram transports. The client ceiling is 2 GiB. |
 | `UPLOAD_STAGING_BACKEND` | `filesystem` | Durable upload handoff backend: `filesystem` or `s3`. | Use `s3` before web and workers run on separate machines. |
 | `UPLOAD_STAGING_DIR` | `upload_staging` | Local authoritative staging directory. | Move it to a durable mounted disk. |
 | `UPLOAD_SCRATCH_DIR` | `upload_scratch` | Temporary worker-local copy when an object-store source needs a path. | Put it on a writable local disk. |

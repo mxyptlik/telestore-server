@@ -47,6 +47,15 @@ beforeEach(() => {
 afterEach(() => { setUploadAccount(null); vi.unstubAllGlobals(); });
 
 describe('Resumable upload safety', () => {
+  it('rejects a file above the deployment limit before reading it or opening a receipt', async () => {
+    setUploadAccount('owner@example.test', 2);
+    const slice = vi.spyOn(file, 'slice');
+
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('1 byte and 2 bytes');
+    expect(slice).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('stops on a permanent chunk rejection and retains its receipt', async () => {
     outcomes = [413]; fetchMock.mockResolvedValue(json(receipt, 201));
     await expect(uploadResumableFileWithProgress(file)).rejects.toMatchObject({ status: 413 });

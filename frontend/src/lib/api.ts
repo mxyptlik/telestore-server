@@ -96,12 +96,15 @@ export async function apiRequest<T = unknown>(url: string, options: RequestInit 
 }
 
 let uploadAccount: string | null = null;
+const MAX_CLIENT_UPLOAD_BYTES = 2 * 1024 ** 3;
+let uploadMaxFileBytes = MAX_CLIENT_UPLOAD_BYTES;
 const receiptMemory = new Map<string, string>();
 const finalizingMemory = new Set<string>();
 
 /** Call on each authenticated account change before accepting uploads. */
-export function setUploadAccount(identity: string | null): void {
+export function setUploadAccount(identity: string | null, maxFileBytes = MAX_CLIENT_UPLOAD_BYTES): void {
   uploadAccount = identity || null;
+  uploadMaxFileBytes = identity ? maxFileBytes : MAX_CLIENT_UPLOAD_BYTES;
 }
 
 const fingerprints = new WeakMap<File, string>();
@@ -292,8 +295,8 @@ export async function uploadResumableFileWithProgress<T = unknown>(
   const { onProgress, signal } = options;
   const account = uploadAccount;
   if (!account) throw new Error('Sign in to upload files.');
-  if (file.size <= 0 || file.size > 2 * 1024 ** 3)
-    throw new Error('Choose a file between 1 byte and 2 GB.');
+  if (file.size <= 0 || file.size > uploadMaxFileBytes)
+    throw new Error(`Choose a file between 1 byte and ${uploadMaxFileBytes.toLocaleString()} bytes.`);
   const checkActive = () => {
     if (signal?.aborted || uploadAccount !== account)
       throw new DOMException('Upload canceled.', 'AbortError');
