@@ -256,22 +256,28 @@ class UserClientOwnershipTests(SimpleTestCase):
             pending = 0
             peak = 0
             accepted = {}
+            first_request = None
             first_batch = asyncio.Event()
             client = AsyncMock()
 
             async def save_part(request):
-                nonlocal pending, peak
+                nonlocal pending, peak, first_request
                 pending += 1
                 peak = max(peak, pending)
                 if pending == 3:
                     first_batch.set()
                 await first_batch.wait()
                 await asyncio.sleep(0)
+                pending -= 1
                 self.assertEqual(request.file_total_parts, len(parts))
                 self.assertEqual(request.bytes, parts[request.file_part])
                 self.assertNotIn(request.file_part, accepted)
+                if request.file_part == 0:
+                    if first_request is None:
+                        first_request = request
+                        raise ConnectionError('simulated lost part reply')
+                    self.assertIs(request, first_request)
                 accepted[request.file_part] = request.file_id
-                pending -= 1
                 return True
 
             async def before_publish():
@@ -296,7 +302,7 @@ class UserClientOwnershipTests(SimpleTestCase):
             path.write_bytes(b''.join(parts))
             self._run(scenario(path, parts))
 
-    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3, TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS=0.2)
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3)
     def test_interrupted_upload_drains_outstanding_part_writes(self):
         async def scenario(path, interruption, expected_error):
             siblings_ready = asyncio.Event()
@@ -326,8 +332,16 @@ class UserClientOwnershipTests(SimpleTestCase):
                 upload.cancel()
             with self.assertRaises(expected_error):
                 await asyncio.wait_for(upload, timeout=5)
-            self.assertCountEqual(started, [0, 1, 2])
-            self.assertCountEqual(stopped, [1, 2] if interruption == 'rejection' else [0, 1, 2])
+            if interruption == 'rejection':
+                self.assertCountEqual(started, [0, 0, 1, 2])
+                self.assertCountEqual(stopped, [1, 2])
+            elif interruption == 'timeout':
+                self.assertCountEqual(started[:3], [0, 1, 2])
+                self.assertEqual(max(started.count(index) for index in range(3)), 2)
+                self.assertCountEqual(stopped, started)
+            else:
+                self.assertCountEqual(started, [0, 1, 2])
+                self.assertCountEqual(stopped, started)
             before_publish.assert_not_awaited()
             client.send_file.assert_not_awaited()
 
@@ -340,7 +354,8 @@ class UserClientOwnershipTests(SimpleTestCase):
                 ('cancellation', asyncio.CancelledError),
                 ('timeout', TimeoutError),
             ):
-                with self.subTest(interruption=interruption):
+                timeout = 0.2 if interruption == 'timeout' else 120
+                with self.subTest(interruption=interruption), override_settings(TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS=timeout):
                     self._run(scenario(path, interruption, expected_error))
 
     @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3)

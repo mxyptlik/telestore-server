@@ -671,10 +671,18 @@ async def _prepare_telegram_upload(client, file_path, filename):
                 if len(part) != expected:
                     raise ValueError('Staged file size changed during Telegram transfer')
                 request = functions.upload.SaveBigFilePartRequest(file_id, index, part_count, part)
-                async with asyncio.timeout(part_timeout):
-                    accepted = await client(request)
-                if not accepted:
-                    raise ConnectionError('Telegram did not acknowledge an upload part')
+                for retry in (False, True):
+                    try:
+                        async with asyncio.timeout(part_timeout):
+                            if not await client(request):
+                                raise ConnectionError('Telegram did not acknowledge an upload part')
+                    except (ConnectionError, TimeoutError):
+                        if retry:
+                            raise
+                        # The same file ID and part index can be written again before publication.
+                        await asyncio.sleep(1)
+                    else:
+                        break
 
         workers = [asyncio.create_task(upload_parts()) for _ in range(min(part_limit, part_count))]
         try:
