@@ -165,7 +165,7 @@ Account creation tells users that Telegram channels hold uploaded files. A hoste
 - Verify encryption at rest for the hosted database, snapshots, staging and scratch storage. Keep the storage encryption keys separate from the stored data. Confirm the disk or bucket configuration on the deployment and include Bot API data in the review. [Bot developer terms, section 4](https://telegram.org/tos/bot-developers)
 - Distinguish Trash from permanent deletion. A trashed file is hidden and can remain recoverable for `BACKUP_RECOVERY_DAYS`. With `BACKUP_RETAIN_FINAL_COPY_AFTER_EXPIRY=True`, the service retains the final copy after that window. With the setting disabled, eligible files still require an explicit purge.
 - Test the deletion procedure on synthetic data. Account for retained snapshots and uncertain provider outcomes before publishing an erasure commitment.
-- Use the operator's own Telegram application credentials. Confirm how the rules for access to Telegram channel content apply when TeleStore serves documents from its private storage channels. Record the outcome of that review before onboarding. [Telegram API terms, sections 2 and 3](https://core.telegram.org/api/terms)
+- Use the operator's own Telegram application credentials. Section 3.3 requires apps that provide access to Telegram channel content to support sponsored messages. Confirm how it applies when TeleStore serves only uploaded documents from private storage channels. Record the outcome before onboarding. [Telegram API terms, sections 2 and 3](https://core.telegram.org/api/terms)
 
 ## Update and roll back
 

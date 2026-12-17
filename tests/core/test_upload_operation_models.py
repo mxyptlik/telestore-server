@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
@@ -567,6 +569,49 @@ class UploadOperationModelTests(TestCase):
         self.assertFalse(ResourceSlot.objects.filter(state=ResourceSlot.STATE_QUARANTINED).exists())
         with self.assertRaises(StaleUploadState):
             record_send_intent(claim)
+
+
+class LargeUploadSendBoundaryTests(TransactionTestCase):
+    @override_settings(BOT_UPLOAD_MAX_SIZE=1, UPLOAD_RETRY_DELAYS_SECONDS=[5], UPLOAD_RETRY_JITTER_RATIO=0)
+    @patch('core.tasks.start_attempt_heartbeat', return_value=None)
+    @patch('core.tasks.upload_file_via_owned_session_async')
+    def test_preparation_failure_retries_but_lost_post_reply_reconciles(self, upload, heartbeat):
+        from core.tasks import upload_large_file_task
+        from core.upload_execution import create_attempt_and_outbox
+
+        user = User.objects.create_user(username='upload-send-boundary')
+        channel = TelegramChannel.objects.create(name='private upload fixture', chat_id='-1009002')
+
+        def interrupted_transfer(post_intent):
+            async def transfer(*args, before_publish, **kwargs):
+                if post_intent:
+                    await before_publish()
+                raise ConnectionError('simulated provider transport loss')
+
+            return transfer
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'file.bin'
+            path.write_bytes(b'staged fixture')
+            for after_publish, expected_phase in (
+                (False, UploadJob.PHASE_RETRY_WAIT),
+                (True, UploadJob.PHASE_RECONCILING),
+            ):
+                with self.subTest(after_publish=after_publish):
+                    job = UploadJob.objects.create(
+                        user=user, channel=channel, original_filename=path.name, size_bytes=path.stat().st_size,
+                        mime_type='application/octet-stream', staged_path=str(path),
+                    )
+                    attempt, _ = create_attempt_and_outbox(job.pk)
+                    upload.side_effect = interrupted_transfer(after_publish)
+                    with self.assertRaises(ConnectionError):
+                        upload_large_file_task.run(job.pk)
+                    job.refresh_from_db()
+                    attempt.refresh_from_db()
+                    self.assertEqual(job.phase, expected_phase)
+                    self.assertEqual(attempt.send_intent_at is not None, after_publish)
+                    self.assertEqual(path.read_bytes(), b'staged fixture')
+                    self.assertIsNone(job.stored_file_id)
 
 
 @skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL row locks')

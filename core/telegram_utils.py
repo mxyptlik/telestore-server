@@ -253,14 +253,14 @@ class TelegramUserSessionOwner:
                 self._loop.run_until_complete(disconnect_client(self._client))
             self._loop.close()
 
-    async def transfer(self, file_path, filename, chat_id, operation_token=None):
+    async def transfer(self, file_path, filename, chat_id, operation_token=None, *, before_publish=None):
         self._start()
         future = asyncio.run_coroutine_threadsafe(
-            self._transfer(file_path, filename, chat_id, operation_token), self._loop,
+            self._transfer(file_path, filename, chat_id, operation_token, before_publish=before_publish), self._loop,
         )
         return await asyncio.wrap_future(future)
 
-    async def _transfer(self, file_path, filename, chat_id, operation_token=None):
+    async def _transfer(self, file_path, filename, chat_id, operation_token=None, *, before_publish=None):
         async with self._semaphore:
             async with self._client_guard:
                 if self._client is None:
@@ -268,7 +268,7 @@ class TelegramUserSessionOwner:
                 self._active_transfers += 1
             try:
                 return await _upload_file_with_client(
-                    self._client, file_path, filename, chat_id, operation_token,
+                    self._client, file_path, filename, chat_id, operation_token, before_publish=before_publish,
                 )
             finally:
                 async with self._client_guard:
@@ -647,7 +647,9 @@ def upload_file_with_bot_pool(file_path, mime_type, chat_id, max_attempts=None, 
         raise last_error
     raise Exception("No active Telegram bot is available for upload")
 
-async def _upload_file_with_client(client, file_path, filename, chat_id, operation_token=None) -> tuple[str, str]:
+async def _upload_file_with_client(
+    client, file_path, filename, chat_id, operation_token=None, *, before_publish=None,
+) -> tuple[str, str]:
     try:
         channel_id = int(chat_id)
         if not str(channel_id).startswith('-100'):
@@ -662,10 +664,16 @@ async def _upload_file_with_client(client, file_path, filename, chat_id, operati
         if not channel:
             raise ChatNotFoundError(f"Could not find channel with ID {chat_id}")
 
+    file = file_path
+    if before_publish is not None:
+        # Parts are temporary. Only sending the resulting handle can publish a document.
+        file = await client.upload_file(file_path, file_name=filename)
+        await before_publish()
+
     try:
         message = await client.send_file(
             channel,
-            file=file_path,
+            file=file,
             caption=f"Filename: {filename}\nTeleStore operation:{operation_token}" if operation_token else f"Filename: {filename}",
             force_document=True,
         )
@@ -689,9 +697,11 @@ async def upload_file_via_user_client_async(file_path, filename, chat_id, operat
         await disconnect_client(client)
 
 
-async def upload_file_via_owned_session_async(file_path, filename, chat_id, operation_token=None) -> tuple[str, str]:
+async def upload_file_via_owned_session_async(
+    file_path, filename, chat_id, operation_token=None, *, before_publish=None,
+) -> tuple[str, str]:
     """Upload through the long-lived owner used by concurrent large-file workers."""
-    return await _user_session_owner.transfer(file_path, filename, chat_id, operation_token)
+    return await _user_session_owner.transfer(file_path, filename, chat_id, operation_token, before_publish=before_publish)
 
 def upload_file_via_user_client(file_path, filename, chat_id) -> tuple[str, str]:
     """Synchronous wrapper for upload_file_via_user_client_async."""

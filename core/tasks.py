@@ -261,9 +261,16 @@ def build_upload_success_payload(stored_file):
     }
 
 
-def record_pre_send_failure(claim, error):
+def record_pre_send_failure(claim, error, *, during_telegram_preparation=False):
     from core.upload_execution import mark_attempt_confirmed_failure
 
+    if during_telegram_preparation:
+        temporary = isinstance(error, (ConnectionError, TimeoutError))
+        return mark_attempt_confirmed_failure(
+            claim,
+            reason_code='telegram_preparation_unavailable' if temporary else 'telegram_preparation_failed',
+            message='The file could not be prepared for posting to Telegram.', retry_eligible=temporary,
+        )
     if isinstance(error, StagingUnavailableError):
         return mark_attempt_confirmed_failure(
             claim, reason_code='staging_provider_unavailable',
@@ -482,12 +489,25 @@ def upload_large_file_task(self, upload_job_id, claim=None):
     scratch_path = None
     heartbeat = None
     send_intent_recorded = False
+    telegram_preparation_started = False
+
+    def commit_send_intent():
+        nonlocal send_intent_recorded
+        from core.upload_execution import record_send_intent
+
+        try:
+            record_send_intent(claim)
+            send_intent_recorded = True
+        finally:
+            connections.close_all()
+
+    async def before_publish():
+        await asyncio.to_thread(commit_send_intent)
 
     try:
         logger.info("Large upload task started job_id=%s task_id=%s", upload_job_id, self.request.id)
         if claim:
             from core.staging import get_staging_backend, materialize_for_transfer
-            from core.upload_execution import record_send_intent
             from core.models import UploadAttempt
             attempt = UploadAttempt.objects.get(pk=claim.attempt_id)
             heartbeat = start_attempt_heartbeat(attempt.pk, attempt.worker_id)
@@ -500,8 +520,7 @@ def upload_large_file_task(self, upload_job_id, claim=None):
                     expected_sha256=upload_job.staged_object.sha256,
                 )
                 scratch_path = file_path if is_scratch else None
-            record_send_intent(claim)
-            send_intent_recorded = True
+        telegram_preparation_started = True
         loop = asyncio.new_event_loop()
         try:
             asyncio.set_event_loop(loop)
@@ -510,7 +529,8 @@ def upload_large_file_task(self, upload_job_id, claim=None):
                     file_path,
                     upload_job.original_filename,
                     upload_job.channel.chat_id,
-                    operation_token=str(attempt.operation_id) if upload_job.current_attempt_id else None,
+                    operation_token=str(attempt.operation_id) if claim else None,
+                    before_publish=before_publish if claim else None,
                 )
             )
             logger.info("Large upload to Telegram completed job_id=%s file_id=%s message_id=%s", upload_job_id, file_id, message_id)
@@ -560,7 +580,7 @@ def upload_large_file_task(self, upload_job_id, claim=None):
                 logger.exception("Unable to record uncertain large upload outcome job_id=%s", upload_job_id)
         elif claim:
             try:
-                record_pre_send_failure(claim, e)
+                record_pre_send_failure(claim, e, during_telegram_preparation=telegram_preparation_started)
             except Exception:
                 logger.exception("Unable to record pre-send large failure job_id=%s", upload_job_id)
         else:

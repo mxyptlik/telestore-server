@@ -10,9 +10,11 @@ from core.telegram_utils import (
     TelegramUserSessionOwner,
     TelegramSessionBusyError,
     TelegramSessionAuthorizationError,
+    _upload_file_with_client,
     disconnect_client,
     get_user_client,
 )
+from core.upload_execution import StaleUploadState
 
 
 class SessionFileLockTests(SimpleTestCase):
@@ -180,7 +182,7 @@ class UserClientOwnershipTests(SimpleTestCase):
             peak = 0
             release = asyncio.Event()
 
-            async def transfer(*args):
+            async def transfer(*args, **kwargs):
                 nonlocal entered, peak
                 entered += 1
                 peak = max(peak, entered)
@@ -199,3 +201,45 @@ class UserClientOwnershipTests(SimpleTestCase):
             return peak
 
         self.assertEqual(asyncio.run(scenario()), 2)
+
+    def test_preparing_parts_does_not_publish_a_document(self):
+        client = MagicMock()
+        client.get_entity = AsyncMock()
+        client.upload_file = AsyncMock(side_effect=ConnectionError('transport dropped'))
+        client.send_file = AsyncMock()
+        before_publish = AsyncMock()
+
+        with self.assertRaises(ConnectionError):
+            self._run(_upload_file_with_client(client, 'source', 'file', '-10042', before_publish=before_publish))
+
+        before_publish.assert_not_awaited()
+        client.send_file.assert_not_awaited()
+
+    def test_only_prepared_handle_is_posted_after_the_durable_fence(self):
+        client = MagicMock()
+        client.get_entity = AsyncMock(return_value='channel')
+        client.upload_file = AsyncMock(return_value='provider-handle')
+        client.send_file = AsyncMock()
+
+        async def before_publish():
+            client.upload_file.assert_awaited_once_with('source', file_name='file')
+            client.send_file.assert_not_awaited()
+
+        self._run(_upload_file_with_client(client, 'source', 'file', '-10042', 'operation', before_publish=before_publish))
+
+        client.send_file.assert_awaited_once_with(
+            'channel', file='provider-handle', caption='Filename: file\nTeleStore operation:operation', force_document=True,
+        )
+
+    def test_prepared_parts_are_not_posted_if_worker_ownership_expired(self):
+        client = MagicMock()
+        client.get_entity = AsyncMock()
+        client.upload_file = AsyncMock(return_value='provider-handle')
+        client.send_file = AsyncMock()
+        before_publish = AsyncMock(side_effect=StaleUploadState('attempt fenced'))
+
+        with self.assertRaises(StaleUploadState):
+            self._run(_upload_file_with_client(client, 'source', 'file', '-10042', before_publish=before_publish))
+
+        client.upload_file.assert_awaited_once()
+        client.send_file.assert_not_awaited()

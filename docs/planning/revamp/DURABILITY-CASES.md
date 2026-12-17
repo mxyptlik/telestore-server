@@ -291,6 +291,10 @@ Regression tests distinguish a temporary S3 outage from a missing or denied obje
 
 The first rehearsal submitted a generated 2,097,152,000-byte file through the application's owned Telegram session. The connection dropped before Telegram acknowledged a document. Telegram confirmed deletion of the disposable private channel. The failure exposed an unfinished background task during shutdown. TeleStore now closes the Telegram client even when its socket is down and waits for asynchronous cleanup before releasing the session lock. Regression tests cover both a failed transport and cancellation during disconnect.
 
+The second attempt reached the 32 MiB progress milestone and then ran out of its 20-minute test window. Telegram confirmed deletion of the disposable channel, and the process exited without the background-task warning. Neither attempt produced a final document receipt or a download hash. Live maximum-size delivery remains an open release gate. Telegram saves temporary upload parts separately from publishing a document. [Telegram file API](https://core.telegram.org/api/files)
+
+The worker now prepares temporary Telegram parts while holding its renewable transfer lease. It records the intent to post only after all parts are ready. A connection loss during preparation retains the staged upload and uses the configured retry window. A lost response after the post starts enters receipt reconciliation. Regression cases verify that an expired worker cannot publish previously prepared parts and that a lost reply never schedules an automatic repost.
+
 ## Public source
 
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.
