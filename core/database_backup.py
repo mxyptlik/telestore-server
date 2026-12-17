@@ -17,6 +17,10 @@ MAGIC = b'TSDB1'
 MAX_SIZE = 60 * 1024 ** 3
 
 
+class BackupDestinationConflict(Exception):
+    """The destination refused to create a new backup object at the requested key."""
+
+
 def read_key(value):
     key = base64.b64decode(value, validate=True)
     if len(key) != 32:
@@ -57,6 +61,35 @@ def digest(path):
         for chunk in iter(lambda: source.read(CHUNK), b''):
             value.update(chunk)
     return value.hexdigest()
+
+
+def upload_encrypted_archive(client, path, bucket, key):
+    from botocore.exceptions import ClientError
+    from s3transfer.manager import TransferManager
+
+    checksum = digest(path)
+    events = tuple(f'provide-client-params.s3.{operation}' for operation in ('PutObject', 'CompleteMultipartUpload'))
+
+    def require_new_object(params, **kwargs):
+        params['IfNoneMatch'] = '*'
+
+    # The backup command passes a dedicated client. Guard both write paths of managed uploads.
+    for event in events:
+        client.meta.events.register(event, require_new_object)
+    try:
+        with TransferManager(client) as transfer:
+            transfer.upload(str(path), bucket, key, extra_args={'Metadata': {'sha256': checksum}}).result()
+    except ClientError as exc:
+        if exc.response.get('ResponseMetadata', {}).get('HTTPStatusCode') in (409, 412):
+            raise BackupDestinationConflict('S3 refused to create the backup at this key.') from None
+        raise
+    finally:
+        for event in events:
+            client.meta.events.unregister(event, require_new_object)
+
+    head = client.head_object(Bucket=bucket, Key=key)
+    if head['ContentLength'] != Path(path).stat().st_size or head.get('Metadata', {}).get('sha256') != checksum:
+        raise ValueError('Remote backup confirmation failed; local encrypted archive retained.')
 
 
 def encrypt_snapshot(source, destination, key, engine):

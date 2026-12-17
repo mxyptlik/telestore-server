@@ -3,7 +3,9 @@ import tempfile
 import uuid
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from core.database_backup import native_snapshot, encrypt_snapshot, decrypt_snapshot, read_key
+from core.database_backup import (
+    BackupDestinationConflict, decrypt_snapshot, encrypt_snapshot, native_snapshot, read_key, upload_encrypted_archive,
+)
 
 
 class Command(BaseCommand):
@@ -51,16 +53,10 @@ class Command(BaseCommand):
             if options['s3_bucket']:
                 import boto3
                 from botocore.config import Config
-                from core.database_backup import digest
                 client = boto3.client('s3', endpoint_url=options['s3_endpoint'],
                                      config=Config(connect_timeout=10, read_timeout=60, retries={'max_attempts': 3}))
                 object_key = options['s3_prefix'].rstrip('/') + '/' + output.name
-                checksum = digest(output)
-                client.upload_file(str(output), options['s3_bucket'], object_key,
-                                   ExtraArgs={'Metadata': {'sha256': checksum}})
-                head = client.head_object(Bucket=options['s3_bucket'], Key=object_key)
-                if head['ContentLength'] != output.stat().st_size or head.get('Metadata', {}).get('sha256') != checksum:
-                    raise ValueError('Remote backup confirmation failed; local encrypted archive retained.')
+                upload_encrypted_archive(client, output, options['s3_bucket'], object_key)
             if options['action'] == 'create':
                 event(None, 'database_backup_completed', operation_id=operation_id,
                       output=str(output), sha256=metadata['sha256'], remote=bool(options['s3_bucket']))
@@ -69,4 +65,9 @@ class Command(BaseCommand):
             if options['action'] == 'create':
                 event(None, 'database_backup_failed', operation_id=operation_id,
                       error_type=type(exc).__name__, local_archive_exists=output.exists())
+            if isinstance(exc, BackupDestinationConflict):
+                raise CommandError(
+                    'S3 could not create the backup at this key. The local encrypted archive was retained. '
+                    'Choose a different backup key.'
+                ) from None
             raise CommandError(f'Database backup failed ({type(exc).__name__}); no live database was replaced.') from None

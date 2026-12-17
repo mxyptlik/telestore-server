@@ -319,6 +319,14 @@ On disposable PostgreSQL, the launch command verified applied migrations, zero u
 
 The reviewed Dockerfile built the server and web client from an exported release tree. On a private Docker network with PostgreSQL 16 and Redis, Gunicorn returned liveness 200 and readiness 503 before migrations. Readiness changed to 200 after migrations, the frontend JavaScript loaded, and the launch check confirmed zero users and closed registration. The packaged Procfile processes recorded Beat heartbeats from both worker queues. The packaged PostgreSQL 16 tools dumped and restored that database, and the restored database passed the same launch check. The image excluded the synthetic private files seeded in its build context.
 
+## Offsite database backups
+
+A disposable MinIO test uploaded encrypted synthetic archives through both single-part and multipart writes, then attempted to upload different archives at the same keys. Both attempts returned a conditional-write conflict. Fresh downloads confirmed the original SHA-256 hashes, the replacement archives remained on local disk, and no unfinished multipart uploads remained. Regression tests assert the write preconditions and multipart cleanup. [S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+
+## Release dependency audit
+
+The advisory checks reported no known vulnerabilities for the frontend lockfile, the SDK's five required dependency floors, or the server's 51 declared pins. Auditing the installed container separately found advisories for the inherited setuptools 79.0.1. The rebuilt image uses setuptools 84.1.0, passed `pip check`, and produced no known findings across its 59 installed Python distributions. [Setuptools advisory](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)
+
 ## Public source
 
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.

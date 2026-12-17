@@ -225,11 +225,13 @@ directory; use a private, encrypted local disk and appropriate OS permissions.
 Database snapshots include secrets stored in database rows, such as bot tokens.
 
 Optional S3 upload uses the normal boto3 credential chain and supports an HTTPS
-`--s3-endpoint`. The bucket must be private. Upload confirmation checks object
+`--s3-endpoint`. The bucket must be private and support conditional writes for
+both object creation and multipart completion. Upload confirmation checks object
 length and checksum metadata, not an independent full readback. A failed upload
-retains the local encrypted archive. Use unique object names to avoid overwriting
-an older remote archive. Download an archive from independent storage and decrypt
-it during drills; a local archive alone does not protect against host loss.
+retains the local encrypted archive. The command asks S3 to create a new object
+only and reports a conflict if the key is already in use. Download and decrypt
+an archive from independent storage during drills. A local archive alone does
+not protect against host loss.
 
 Use your operator scheduler for periodic snapshot commands with unique names.
 No external bucket, secret, snapshot schedule, archive pruning, or Telegram copy

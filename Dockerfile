@@ -24,9 +24,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     "postgresql-client-${POSTGRES_MAJOR}" \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
+# Install Python dependencies.
 COPY requirements.txt /app/
 RUN pip install --upgrade pip && pip install -r requirements.txt
+
+# Replace the setuptools version inherited from the base image.
+RUN pip install 'setuptools==84.1.0' && pip check
 
 FROM backend-deps AS runtime
 
