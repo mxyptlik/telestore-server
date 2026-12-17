@@ -316,7 +316,7 @@ The stream regression suite also forces cancellation to be queued immediately be
 
 On disposable PostgreSQL, the launch command verified applied migrations, zero user accounts, closed registration and secure cookie settings. With the Django probes served through a local TLS listener, `check_empty_launch --origin` rejected an untrusted certificate, passed with the test certificate trusted, and rejected HTTP 503 from public readiness while the database itself remained reachable and empty. The tests also reject redirects, cacheable probe responses and invalid bodies.
 
-The queue preflight exposed a Windows archive issue: CRLF line endings in the Procfile prevented Beat and the Telegram session worker from starting under Linux, even when HTTPS readiness returned 200. The repository now preserves LF for the Procfile. `check_empty_launch --workers` waits for new scheduled task receipts from each configured queue.
+The queue preflight exposed a Windows archive issue: CRLF line endings in the Procfile prevented Beat and the Telegram session worker from starting under Linux, even when HTTPS readiness returned 200. The repository now preserves LF for the Procfile. The published revision `7b94db4a76ca547b85d13de1201169f4d3aae884` was exported with `core.autocrlf=true` and passed `check_empty_launch --workers` on a disposable PostgreSQL and Redis stack after receiving new Beat heartbeats from both queues. When the session worker was stopped, the check reported the missing `telegram-session` heartbeat while public readiness and the default queue remained healthy.
 
 ## Packaged runtime rehearsal
 
