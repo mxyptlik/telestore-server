@@ -5,14 +5,17 @@ from django.conf import settings
 from .models import WorkerHeartbeat
 
 
+def heartbeat_queues():
+    return {getattr(settings, 'CELERY_TASK_DEFAULT_QUEUE', 'celery'),
+            getattr(settings, 'TELEGRAM_SESSION_QUEUE', 'telegram-session')}
+
+
 @shared_task(bind=True, ignore_result=True, name='operations.tasks.record_worker_heartbeat')
 def record_worker_heartbeat(self):
     delivery = self.request.delivery_info or {}
     queue = delivery.get('routing_key')
     hostname = self.request.hostname
-    queues = {getattr(settings, 'CELERY_TASK_DEFAULT_QUEUE', 'celery'),
-              getattr(settings, 'TELEGRAM_SESSION_QUEUE', 'telegram-session')}
-    if self.request.is_eager or queue not in queues or not hostname:
+    if self.request.is_eager or queue not in heartbeat_queues() or not hostname:
         return {'status': 'not_recorded'}
     WorkerHeartbeat.objects.update_or_create(queue=queue[:100], defaults={
         'hostname': hostname[:255], 'observed_at': timezone.now()})

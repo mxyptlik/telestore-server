@@ -147,7 +147,7 @@ The Docker and Procfile commands use the same threaded Gunicorn configuration. I
 
 Use `GET /healthz/` for process liveness and `GET /readyz/` to check whether the web process can read the application database. Readiness returns HTTP 503 if the account table is missing or unreadable. Configure the probe to require HTTP 200. These two paths also work over HTTP on the private Gunicorn upstream so a platform health check can read the response directly. Use HTTPS for checks through the public proxy. The probes make no Telegram or broker calls. Verify migrations with `check_empty_launch` for a first deployment and check both queue heartbeats separately before opening onboarding.
 
-After the intended proxy is serving TeleStore, run `python manage.py check_empty_launch --origin https://files.example.com` from the deployment environment, substituting its real hostname. This repeats the database checks and verifies both HTTPS probe responses without credentials or redirects. Both probes must return HTTP 200 and `Cache-Control: no-store`.
+After the intended proxy, workers and Beat are running, use `python manage.py check_empty_launch --origin https://files.example.com --workers` from the deployment environment, substituting its real hostname. This repeats the database checks and verifies both public probes without credentials or redirects. Both must return HTTP 200 and `Cache-Control: no-store`. The command then waits up to 75 seconds for Beat heartbeats consumed after the check began on each configured queue. This verifies queue delivery. Test Telegram uploads separately.
 
 An incomplete room provision can be resumed with `python manage.py resume_room_provision` using the authorized storage session.
 

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from io import StringIO
 from ssl import SSLCertVerificationError
 from unittest import skipUnless
@@ -7,9 +8,11 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from core.management.commands.check_empty_launch import Command
 from core.models import User
+from operations.models import WorkerHeartbeat
 
 
 @override_settings(
@@ -116,3 +119,33 @@ class PublicOriginTests(SimpleTestCase):
         response.getheader.return_value = cache_control
         response.read.return_value = body
         return response
+
+
+@override_settings(CELERY_TASK_DEFAULT_QUEUE='regular', TELEGRAM_SESSION_QUEUE='transfer')
+class LaunchWorkerQueueTests(TestCase):
+    def test_previous_and_future_heartbeats_cannot_pass_the_check(self):
+        now = timezone.now()
+        WorkerHeartbeat.objects.create(queue='regular', hostname='old', observed_at=now - timedelta(seconds=1))
+        WorkerHeartbeat.objects.create(queue='transfer', hostname='future', observed_at=now + timedelta(hours=1))
+        with patch('core.management.commands.check_empty_launch.timezone.now', return_value=now), patch(
+            'core.management.commands.check_empty_launch.monotonic', side_effect=[0, 75],
+        ), self.assertRaisesMessage(CommandError, 'No new Beat heartbeats from: regular, transfer.'):
+            Command().check_worker_queues()
+
+    def test_check_waits_for_both_configured_queues(self):
+        start = timezone.now()
+        later = start + timedelta(seconds=1)
+        WorkerHeartbeat.objects.create(queue='regular', hostname='fixture', observed_at=later)
+
+        def deliver_remaining_queue(delay):
+            self.assertEqual(delay, 2)
+            WorkerHeartbeat.objects.create(queue='transfer', hostname='fixture', observed_at=later)
+
+        output = StringIO()
+        with patch('core.management.commands.check_empty_launch.timezone.now', side_effect=[start, later, later]), patch(
+            'core.management.commands.check_empty_launch.monotonic', side_effect=[0, 1],
+        ), patch('core.management.commands.check_empty_launch.sleep', side_effect=deliver_remaining_queue) as sleep:
+            Command(stdout=output).check_worker_queues()
+
+        sleep.assert_called_once()
+        self.assertIn('New Beat heartbeats received from all configured worker queues.', output.getvalue())

@@ -316,6 +316,8 @@ The stream regression suite also forces cancellation to be queued immediately be
 
 On disposable PostgreSQL, the launch command verified applied migrations, zero user accounts, closed registration and secure cookie settings. With the Django probes served through a local TLS listener, `check_empty_launch --origin` rejected an untrusted certificate, passed with the test certificate trusted, and rejected HTTP 503 from public readiness while the database itself remained reachable and empty. The tests also reject redirects, cacheable probe responses and invalid bodies.
 
+The queue preflight exposed a Windows archive issue: CRLF line endings in the Procfile prevented Beat and the Telegram session worker from starting under Linux, even when HTTPS readiness returned 200. The repository now preserves LF for the Procfile. `check_empty_launch --workers` waits for new scheduled task receipts from each configured queue.
+
 ## Packaged runtime rehearsal
 
 The Docker and Procfile commands share a threaded Gunicorn configuration. In an isolated Linux container, both a slow upload and a slow download completed with a two-second worker heartbeat timeout, and liveness responded during both requests. The previous sync worker was killed by the timeout in the same fixture. The fixture uses synthetic HTTP traffic. Hosted transfer limits still require verification on the deployment.

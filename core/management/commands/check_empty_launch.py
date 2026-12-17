@@ -1,6 +1,7 @@
 import json
 from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -9,9 +10,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.http import HttpRequest
+from django.utils import timezone
 
 from core.features import enabled
 from core.models import User
+from operations.models import WorkerHeartbeat
+from operations.tasks import heartbeat_queues
 
 
 class Command(BaseCommand):
@@ -19,6 +23,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--origin', help='Also verify the public HTTPS liveness and database readiness endpoints.')
+        parser.add_argument('--workers', action='store_true',
+                            help='Wait up to 75 seconds for new Beat heartbeats from the configured worker queues.')
 
     def handle(self, *args, **options):
         problems = []
@@ -45,7 +51,29 @@ class Command(BaseCommand):
             raise CommandError('Could not verify the launch database. Check its connection and migration status.') from None
         if options['origin'] is not None:
             self.check_public_probes(options['origin'])
+        if options['workers']:
+            self.check_worker_queues()
         self.stdout.write(self.style.SUCCESS('Migrated PostgreSQL verified with zero user accounts and closed registration.'))
+
+    def check_worker_queues(self):
+        queues = heartbeat_queues()
+        started = timezone.now()
+        deadline = monotonic() + 75
+        while True:
+            try:
+                observed = set(WorkerHeartbeat.objects.filter(
+                    queue__in=queues, observed_at__gt=started, observed_at__lte=timezone.now(),
+                ).values_list('queue', flat=True))
+            except DatabaseError:
+                raise CommandError('Could not read the worker heartbeat records.') from None
+            missing = queues - observed
+            if not missing:
+                self.stdout.write(self.style.SUCCESS('New Beat heartbeats received from all configured worker queues.'))
+                return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise CommandError(f'No new Beat heartbeats from: {", ".join(sorted(missing))}.')
+            sleep(min(2, remaining))
 
     def check_public_probes(self, origin):
         try:
