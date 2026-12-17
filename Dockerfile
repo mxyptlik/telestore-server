@@ -44,4 +44,4 @@ RUN mkdir -p /app/staticfiles /app/sessions
 
 # Expose port
 EXPOSE 8000
-CMD ["gunicorn", "TeleStore.wsgi:application", "--bind", "0.0.0.0:8000", "--timeout", "600"]
+CMD ["gunicorn", "TeleStore.wsgi:application", "--config", "deploy/gunicorn.conf.py", "--bind", "0.0.0.0:8000"]

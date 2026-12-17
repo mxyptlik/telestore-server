@@ -144,7 +144,7 @@ asyncio.run(authorize())`}</Code>
         </Section>
         <Section title="Run the services">
           <p>Run each process under your service manager, from the repository with the virtualenv and environment loaded. These commands use the default queue names:</p>
-          <Code language="bash">{`gunicorn TeleStore.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 600
+          <Code language="bash">{`gunicorn TeleStore.wsgi:application --config deploy/gunicorn.conf.py --bind 127.0.0.1:8000 --workers 2
 celery -A TeleStore worker -Q celery -l info -c 2
 celery -A TeleStore worker -Q telegram-session -P threads -c 2 -l info
 celery -A TeleStore beat -l info`}</Code>

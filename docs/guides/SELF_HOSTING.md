@@ -109,7 +109,7 @@ Complete the phone/code and optional Telegram two-step verification in that term
 Load the same deployment environment and virtualenv in each process. These commands assume default queues and run in the directory containing manage.py:
 
 ```bash
-gunicorn TeleStore.wsgi:application --bind 127.0.0.1:8000 --workers 2 --timeout 600
+gunicorn TeleStore.wsgi:application --config deploy/gunicorn.conf.py --bind 127.0.0.1:8000 --workers 2
 celery -A TeleStore worker -Q celery -l info -c 2
 celery -A TeleStore worker -Q telegram-session -P threads -c 2 -l info
 celery -A TeleStore beat -l info
@@ -140,6 +140,8 @@ docker build --build-arg VITE_REPOSITORY_URL=https://github.com/YOUR_ORG/TeleSto
 Build from a clean checkout and supply private configuration and persistent data at runtime. The Docker build context excludes known credential and runtime files at every directory depth. CI checks those exclusions with synthetic files and verifies that public environment examples are retained.
 
 The Dockerfile builds frontend and Python dependencies and starts Gunicorn on port 8000. Start PostgreSQL, Redis, the workers, Beat and any gateway separately. Run migrations and static collection as release tasks. Provide private persistent volumes and consistent environment settings. Serve the collected assets through WhiteNoise or your configured static service.
+
+The Docker and Procfile commands use the same threaded Gunicorn configuration. Its worker heartbeat runs while a slow upload or download occupies a thread. Size the worker processes and threads for your expected concurrency and database connection budget. The proxy still controls request and response inactivity limits. [Gunicorn worker design](https://github.com/benoitc/gunicorn/blob/master/docs/content/design.md)
 
 ## Validate your deployment
 

@@ -317,6 +317,8 @@ On disposable PostgreSQL, the launch command verified applied migrations, zero u
 
 ## Packaged runtime rehearsal
 
+The Docker and Procfile commands share a threaded Gunicorn configuration. In an isolated Linux container, both a slow upload and a slow download completed with a two-second worker heartbeat timeout, and liveness responded during both requests. The previous sync worker was killed by the timeout in the same fixture. The fixture uses synthetic HTTP traffic. Hosted transfer limits still require verification on the deployment.
+
 The reviewed Dockerfile built the server and web client from an exported release tree. On a private Docker network with PostgreSQL 16 and Redis, Gunicorn returned liveness 200 and readiness 503 before migrations. Readiness changed to 200 after migrations, the frontend JavaScript loaded, and the launch check confirmed zero users and closed registration. The packaged Procfile processes recorded Beat heartbeats from both worker queues. The packaged PostgreSQL 16 tools dumped and restored that database, and the restored database passed the same launch check. The image excluded the synthetic private files seeded in its build context.
 
 ## Offsite database backups

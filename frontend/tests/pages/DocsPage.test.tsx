@@ -45,6 +45,7 @@ describe('public SDK documentation', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=self-host']}><DocsPage /></MemoryRouter>);
     expect(screen.getByRole('heading', { level: 1, name: 'Self-host TeleStore' })).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Authorize the Telegram session' })).toBeVisible();
+    expect(screen.getByText(/gunicorn TeleStore\.wsgi:application --config deploy\/gunicorn\.conf\.py/)).toBeVisible();
     expect(screen.getByText(/-Q telegram-session -P threads -c 2/)).toBeVisible();
     expect(screen.getByText(/python manage.py check_empty_launch/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Open the repository' })).toHaveAttribute('href', 'https://github.com/mxyptlik/telestore-server');
