@@ -83,7 +83,7 @@ python manage.py check_empty_launch
 python manage.py sync_bot_from_env
 ```
 
-The last command registers the configured bot(s), calling Telegram when needed. Run `check_empty_launch` before the first deployment while customer onboarding is paused. It verifies PostgreSQL, applied migrations, zero user accounts, closed password and Google registration, HTTPS settings and staged uploads. Use it before adding any operator accounts. Run `createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
+The last command registers the configured bot(s), calling Telegram when needed. Run `check_empty_launch` before the first deployment while customer onboarding is paused. It verifies PostgreSQL, applied migrations, zero user accounts, closed password and Google registration, HTTPS settings, secure session and CSRF cookies, and staged uploads. Use it before adding any operator accounts. Run `createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
 
 For a fork/public site, copy frontend/.env.example to frontend/.env.local and set VITE_REPOSITORY_URL before building. VITE_ values are public build configuration; never put server credentials there.
 
@@ -142,6 +142,8 @@ The Dockerfile builds frontend and Python dependencies and starts Gunicorn on800
 ## Validate your deployment
 
 Use `GET /healthz/` for process liveness and `GET /readyz/` to check whether the web process can read the application database. Readiness returns HTTP 503 if the account table is missing or unreadable. Configure the probe to require HTTP 200. These two paths also work over HTTP on the private Gunicorn upstream so a platform health check can read the response directly. Use HTTPS for checks through the public proxy. The probes make no Telegram or broker calls. Verify migrations with `check_empty_launch` for a first deployment and check both queue heartbeats separately before opening onboarding.
+
+After the intended proxy is serving TeleStore, run `python manage.py check_empty_launch --origin https://files.example.com` from the deployment environment, substituting its real hostname. This repeats the database checks and verifies both HTTPS probe responses without credentials or redirects. Both probes must return HTTP 200 and `Cache-Control: no-store`.
 
 An incomplete room provision can be resumed with `python manage.py resume_room_provision` using the authorized storage session.
 

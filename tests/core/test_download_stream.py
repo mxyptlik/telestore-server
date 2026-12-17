@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
-from core.telegram_utils import stream_file_via_user_client
+from core.telegram_utils import TelegramDownloadStream, stream_file_via_user_client
 
 
 class FakeDownloadClient:
@@ -91,6 +91,25 @@ class TelegramDownloadStreamTests(SimpleTestCase):
             stream.close()
 
         self.assertTrue(client.disconnected.wait(2))
+
+    def test_queued_cancellation_does_not_interrupt_producer_disconnect(self):
+        client = FakeDownloadClient([])
+        stream = TelegramDownloadStream(7, '123', 8)
+
+        async def closing_at_eof():
+            # Schedule cancellation without yielding the producer's loop before cleanup starts.
+            stream.close()
+            yield b''
+
+        with patch.object(client, 'iter_download', return_value=closing_at_eof()), patch(
+            'core.telegram_utils.get_user_client', new=AsyncMock(return_value=client),
+        ), patch('threading.excepthook') as unhandled:
+            stream.start()
+            stream._thread.join(timeout=2)
+            self.assertFalse(stream._thread.is_alive())
+            unhandled.assert_not_called()
+
+        self.assertTrue(client.disconnected.is_set())
 
     @override_settings(TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS=0.2)
     def test_provider_stall_after_first_chunk_cancels_and_disconnects(self):

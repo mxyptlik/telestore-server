@@ -906,8 +906,13 @@ class TelegramDownloadStream:
         self._stopped.set()
         loop, task = self._producer_loop, self._producer_task
         if not was_stopped and loop is not None and task is not None and not task.done():
+            def cancel_producer():
+                # The producer might have begun disconnecting while this callback was queued.
+                if self._producer_task is task:
+                    task.cancel()
+
             try:
-                loop.call_soon_threadsafe(task.cancel)
+                loop.call_soon_threadsafe(cancel_producer)
             except RuntimeError:
                 pass  # Producer already closed its loop.
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
