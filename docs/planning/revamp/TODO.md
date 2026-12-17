@@ -131,6 +131,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Verify that web liveness stays available while database readiness fails before migrations and during a PostgreSQL outage, then recovers after restart.
 - [ ] Provision a fresh database on the intended hosting platform. Verify zero account rows after migrations, disable password and Google registration, and validate HTTPS and deployment settings on that platform.
 - [x] Round-trip the exact 2 GiB boundary through the packaged stack and local simulator. Measure concurrent cancellations and verify fencing after terminating a worker during provider I/O.
+- [x] Round-trip the exact 2 GiB boundary with the published Python SDK through the packaged stack and nginx over trusted HTTPS, using a simulated provider.
 - [x] Verify recovery from a real Telegram send whose acknowledgment was discarded, and test that late worker replies and overlapping receipt lookups publish one result.
 - [x] Rehearse an S3-compatible staging outage and verify retained bytes, bounded pre-send retry, and cleanup in the original storage domain.
 - [x] Verify that duplicate offsite database backup keys preserve the existing archive and the new local copy, including multipart S3 uploads.
