@@ -855,6 +855,7 @@ class TelegramDownloadStream:
         self.offset = offset
         self.length = length
         self.chunk_size = chunk_size or DOWNLOAD_CHUNK_SIZE
+        self.idle_timeout = settings.TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than zero")
         self._items = queue.Queue(maxsize=2)
@@ -879,7 +880,19 @@ class TelegramDownloadStream:
         return self
 
     def __next__(self):
-        item = self._items.get()
+        deadline = time.monotonic() + self.idle_timeout
+        while not self._stopped.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise TimeoutError("Storage provider stopped delivering download data")
+            try:
+                item = self._items.get(timeout=min(remaining, 0.25))
+                break
+            except queue.Empty:
+                continue
+        if self._stopped.is_set():
+            raise StopIteration
         if item is self._END:
             self.close()
             raise StopIteration
@@ -951,25 +964,24 @@ class TelegramDownloadStream:
 
             self._ready.set()
             stream_started = True
-            remaining = self.length
+            remaining = self.length if self.length is not None else max(0, self.file_size - self.offset)
             async for chunk in client.iter_download(
                 message.media,
                 offset=self.offset,
                 request_size=self.chunk_size,
                 file_size=self.file_size,
             ):
-                if self._stopped.is_set():
+                if self._stopped.is_set() or remaining == 0:
                     break
-                if remaining is not None:
-                    if remaining <= 0:
-                        break
-                    chunk = chunk[:remaining]
-                    remaining -= len(chunk)
+                chunk = chunk[:remaining]
                 if chunk and not self._put(bytes(chunk)):
                     break
                 bytes_streamed += len(chunk)
+                remaining -= len(chunk)
                 if remaining == 0:
                     break
+            if remaining and not self._stopped.is_set():
+                raise OSError("Storage provider ended the download before delivering its declared length")
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -982,7 +994,10 @@ class TelegramDownloadStream:
         finally:
             self._producer_task = None
             if client is not None:
-                await disconnect_client(client)
+                try:
+                    await disconnect_client(client)
+                except Exception as exc:
+                    logger.warning("Telegram download cleanup failed error_type=%s", type(exc).__name__)
             logger.info(
                 "User-client download finished bytes=%s duration_seconds=%.3f cancelled=%s error_type=%s",
                 bytes_streamed,

@@ -395,11 +395,13 @@ Optional settings:
 TELEGRAM_USER_SESSION_LOCK_TIMEOUT=600
 TELEGRAM_DOWNLOAD_CHUNK_SIZE=524288
 TELEGRAM_DOWNLOAD_START_TIMEOUT=30
+TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS=120
 ```
 
 `TELEGRAM_USER_SESSION_LOCK_TIMEOUT` is how long an operation may wait for the
 single user session. `TELEGRAM_DOWNLOAD_CHUNK_SIZE` controls provider chunk size.
 `TELEGRAM_DOWNLOAD_START_TIMEOUT` limits the pre-stream setup wait.
+`TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS` limits how long a reader waits for the next chunk or end of the stream. When that deadline expires, the application cancels the provider stream and ends the incomplete response. If Telegram ends a stream before delivering its declared length, the reader receives an error.
 
 Do not increase chunk size simply to chase throughput. Test memory, latency and
 Telegram behavior together.

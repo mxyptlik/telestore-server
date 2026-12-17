@@ -91,3 +91,75 @@ class TelegramDownloadStreamTests(SimpleTestCase):
             stream.close()
 
         self.assertTrue(client.disconnected.wait(2))
+
+    @override_settings(TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS=0.2)
+    def test_provider_stall_after_first_chunk_cancels_and_disconnects(self):
+        client = FakeDownloadClient([])
+
+        async def stalled():
+            yield b'abcd'
+            await asyncio.Future()
+
+        with patch.object(client, 'iter_download', return_value=stalled()), patch(
+            'core.telegram_utils.get_user_client', new=AsyncMock(return_value=client),
+        ):
+            stream = stream_file_via_user_client(7, '123', 8, chunk_size=4)
+            try:
+                self.assertEqual(next(stream), b'abcd')
+                with self.assertRaisesRegex(TimeoutError, 'stopped delivering download data'):
+                    next(stream)
+            finally:
+                stream.close()
+
+        self.assertTrue(client.disconnected.wait(2))
+
+    def test_provider_eof_before_declared_length_fails_the_stream(self):
+        client = FakeDownloadClient([b'abcd'])
+        with patch('core.telegram_utils.get_user_client', new=AsyncMock(return_value=client)):
+            stream = stream_file_via_user_client(7, '123', 8, chunk_size=4)
+            try:
+                self.assertEqual(next(stream), b'abcd')
+                with self.assertRaisesRegex(RuntimeError, 'interrupted the download') as failure:
+                    next(stream)
+                self.assertIsInstance(failure.exception.__cause__, OSError)
+            finally:
+                stream.close()
+
+    def test_close_unblocks_a_reader_waiting_on_an_empty_queue(self):
+        client = FakeDownloadClient([])
+        reading = threading.Event()
+        completion = []
+
+        async def blocked():
+            await asyncio.Future()
+            yield b'abcd'
+
+        with patch.object(client, 'iter_download', return_value=blocked()), patch(
+            'core.telegram_utils.get_user_client', new=AsyncMock(return_value=client),
+        ):
+            stream = stream_file_via_user_client(7, '123', 4, chunk_size=4)
+
+            def read():
+                reading.set()
+                completion.append(next(stream, None))
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            self.assertTrue(reading.wait(2))
+            stream.close()
+            reader.join(timeout=2)
+
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(completion, [None])
+        self.assertTrue(client.disconnected.wait(2))
+
+    def test_disconnect_failure_still_completes_an_intact_download(self):
+        client = FakeDownloadClient([b'abcd'])
+        client.disconnect = AsyncMock(side_effect=ConnectionError('cleanup failed'))
+        with patch('core.telegram_utils.get_user_client', new=AsyncMock(return_value=client)):
+            stream = stream_file_via_user_client(7, '123', 4, chunk_size=4)
+            try:
+                self.assertEqual(b''.join(stream), b'abcd')
+            finally:
+                stream.close()
+        client.disconnect.assert_awaited_once()
