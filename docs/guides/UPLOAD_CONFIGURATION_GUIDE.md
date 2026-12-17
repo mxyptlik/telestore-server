@@ -91,6 +91,8 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 | `UPLOAD_PROGRESS_INTERVAL_SECONDS` | 2 | Intended progress publication cadence. | Reserved for the telemetry work still outstanding. |
 | `TELEGRAM_SESSION_QUEUE` | `telegram-session` | Queue routed to the dedicated user-session worker. | Change only with matching worker routing. |
 | `TELEGRAM_SESSION_TRANSFER_CONCURRENCY` | 2 | Parallel sends permitted through one owned Telethon client. | Increase gradually; keep worker `-c` no larger. |
+| `TELEGRAM_UPLOAD_PARTS_IN_FLIGHT` | 4 | Outstanding 512 KiB Telegram part requests per file larger than 10 MiB. | Range 1–8. Set 1 to use Telethon's sequential uploader. Measure throughput and upstream errors under realistic concurrency before raising this value. |
+| `TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS` | 120 | Time limit for each part request in the bounded uploader. | A request timeout stops preparation and uses the pre-send retry policy. |
 | `TELEGRAM_USER_SESSION_LOCK_TIMEOUT` | 600 seconds | Maximum wait acquiring the session-file owner lock. | Lower to fail deployment mistakes sooner. |
 
 ## 4. S3-compatible staging

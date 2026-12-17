@@ -5,6 +5,7 @@ import asyncio
 import inspect
 import logging
 import queue
+import secrets
 import threading
 import time
 from typing import Any
@@ -647,6 +648,47 @@ def upload_file_with_bot_pool(file_path, mime_type, chat_id, max_attempts=None, 
         raise last_error
     raise Exception("No active Telegram bot is available for upload")
 
+async def _prepare_telegram_upload(client, file_path, filename):
+    part_limit = settings.TELEGRAM_UPLOAD_PARTS_IN_FLIGHT
+    if part_limit == 1:
+        return await client.upload_file(file_path, file_name=filename)
+
+    part_size = 512 * 1024
+    part_timeout = settings.TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS
+    with open(file_path, 'rb') as source:
+        size = os.fstat(source.fileno()).st_size
+        if size <= 10 * 1024**2:
+            return await client.upload_file(source, file_size=size, file_name=filename)
+        file_id = secrets.randbits(63)
+        part_count = (size + part_size - 1) // part_size
+        indices = iter(range(part_count))
+
+        async def upload_parts():
+            # Reads and index allocation have no await between them on the owner's loop.
+            for index in indices:
+                expected = min(part_size, size - index * part_size)
+                part = source.read(expected)
+                if len(part) != expected:
+                    raise ValueError('Staged file size changed during Telegram transfer')
+                request = functions.upload.SaveBigFilePartRequest(file_id, index, part_count, part)
+                async with asyncio.timeout(part_timeout):
+                    accepted = await client(request)
+                if not accepted:
+                    raise ConnectionError('Telegram did not acknowledge an upload part')
+
+        workers = [asyncio.create_task(upload_parts()) for _ in range(min(part_limit, part_count))]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+        if source.read(1):
+            raise ValueError('Staged file size changed during Telegram transfer')
+
+    return types.InputFileBig(file_id, part_count, filename)
+
+
 async def _upload_file_with_client(
     client, file_path, filename, chat_id, operation_token=None, *, before_publish=None,
 ) -> tuple[str, str]:
@@ -667,7 +709,7 @@ async def _upload_file_with_client(
     file = file_path
     if before_publish is not None:
         # Parts are temporary. Only sending the resulting handle can publish a document.
-        file = await client.upload_file(file_path, file_name=filename)
+        file = await _prepare_telegram_upload(client, file_path, filename)
         await before_publish()
 
     try:

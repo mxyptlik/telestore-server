@@ -1,9 +1,11 @@
 import asyncio
 import os
 import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from core.telegram_utils import (
     SessionFileLock,
@@ -11,6 +13,7 @@ from core.telegram_utils import (
     TelegramSessionBusyError,
     TelegramSessionAuthorizationError,
     _upload_file_with_client,
+    _prepare_telegram_upload,
     disconnect_client,
     get_user_client,
 )
@@ -202,6 +205,7 @@ class UserClientOwnershipTests(SimpleTestCase):
 
         self.assertEqual(asyncio.run(scenario()), 2)
 
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=1)
     def test_preparing_parts_does_not_publish_a_document(self):
         client = MagicMock()
         client.get_entity = AsyncMock()
@@ -215,6 +219,7 @@ class UserClientOwnershipTests(SimpleTestCase):
         before_publish.assert_not_awaited()
         client.send_file.assert_not_awaited()
 
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=1)
     def test_only_prepared_handle_is_posted_after_the_durable_fence(self):
         client = MagicMock()
         client.get_entity = AsyncMock(return_value='channel')
@@ -231,6 +236,7 @@ class UserClientOwnershipTests(SimpleTestCase):
             'channel', file='provider-handle', caption='Filename: file\nTeleStore operation:operation', force_document=True,
         )
 
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=1)
     def test_prepared_parts_are_not_posted_if_worker_ownership_expired(self):
         client = MagicMock()
         client.get_entity = AsyncMock()
@@ -243,3 +249,139 @@ class UserClientOwnershipTests(SimpleTestCase):
 
         client.upload_file.assert_awaited_once()
         client.send_file.assert_not_awaited()
+
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3)
+    def test_parallel_parts_are_bounded_and_post_waits_for_every_part(self):
+        async def scenario(path, parts):
+            pending = 0
+            peak = 0
+            accepted = {}
+            first_batch = asyncio.Event()
+            client = AsyncMock()
+
+            async def save_part(request):
+                nonlocal pending, peak
+                pending += 1
+                peak = max(peak, pending)
+                if pending == 3:
+                    first_batch.set()
+                await first_batch.wait()
+                await asyncio.sleep(0)
+                self.assertEqual(request.file_total_parts, len(parts))
+                self.assertEqual(request.bytes, parts[request.file_part])
+                self.assertNotIn(request.file_part, accepted)
+                accepted[request.file_part] = request.file_id
+                pending -= 1
+                return True
+
+            async def before_publish():
+                self.assertEqual(set(accepted), set(range(len(parts))))
+                client.send_file.assert_not_awaited()
+
+            client.side_effect = save_part
+            await asyncio.wait_for(
+                _upload_file_with_client(client, path, 'sample.bin', '-10042', before_publish=before_publish),
+                timeout=5,
+            )
+            self.assertEqual(peak, 3)
+            client.upload_file.assert_not_awaited()
+            client.send_file.assert_awaited_once()
+            handle = client.send_file.await_args.kwargs['file']
+            self.assertEqual((handle.parts, handle.name), (len(parts), 'sample.bin'))
+            self.assertEqual(set(accepted.values()), {handle.id})
+
+        parts = [bytes([index]) * (512 * 1024) for index in range(20)] + [b'final part']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'source.bin'
+            path.write_bytes(b''.join(parts))
+            self._run(scenario(path, parts))
+
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3, TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS=0.2)
+    def test_interrupted_upload_drains_outstanding_part_writes(self):
+        async def scenario(path, interruption, expected_error):
+            siblings_ready = asyncio.Event()
+            started = []
+            stopped = []
+            client = AsyncMock()
+            before_publish = AsyncMock()
+
+            async def save_part(request):
+                started.append(request.file_part)
+                if len(started) == 3:
+                    siblings_ready.set()
+                if interruption == 'rejection' and request.file_part == 0:
+                    await siblings_ready.wait()
+                    return False
+                try:
+                    await asyncio.Future()
+                finally:
+                    stopped.append(request.file_part)
+
+            client.side_effect = save_part
+            upload = asyncio.create_task(
+                _upload_file_with_client(client, path, 'sample.bin', '-10042', before_publish=before_publish),
+            )
+            if interruption == 'cancellation':
+                await asyncio.wait_for(siblings_ready.wait(), timeout=5)
+                upload.cancel()
+            with self.assertRaises(expected_error):
+                await asyncio.wait_for(upload, timeout=5)
+            self.assertCountEqual(started, [0, 1, 2])
+            self.assertCountEqual(stopped, [1, 2] if interruption == 'rejection' else [0, 1, 2])
+            before_publish.assert_not_awaited()
+            client.send_file.assert_not_awaited()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'source.bin'
+            with path.open('wb') as file:
+                file.truncate(11 * 1024**2)
+            for interruption, expected_error in (
+                ('rejection', ConnectionError),
+                ('cancellation', asyncio.CancelledError),
+                ('timeout', TimeoutError),
+            ):
+                with self.subTest(interruption=interruption):
+                    self._run(scenario(path, interruption, expected_error))
+
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=3)
+    def test_small_telegram_files_keep_telethon_checksum_upload(self):
+        client = AsyncMock()
+        before_publish = AsyncMock()
+
+        async def prepare(source, *, file_size, file_name):
+            self.assertEqual(file_name, 'sample.bin')
+            self.assertEqual(file_size, 7)
+            self.assertEqual(source.read(), b'payload')
+            return 'small-upload-handle'
+
+        client.upload_file.side_effect = prepare
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'source.bin'
+            path.write_bytes(b'payload')
+            self._run(_upload_file_with_client(client, path, 'sample.bin', '-10042', before_publish=before_publish))
+
+        client.assert_not_awaited()
+        before_publish.assert_awaited_once()
+        self.assertEqual(client.send_file.await_args.kwargs['file'], 'small-upload-handle')
+
+    @override_settings(TELEGRAM_UPLOAD_PARTS_IN_FLIGHT=4)
+    def test_advertised_maximum_uses_exactly_4000_provider_parts(self):
+        part = bytes(512 * 1024)
+        source = MagicMock()
+        source.__enter__.return_value = source
+        source.read.side_effect = lambda length: part if length == len(part) else b''
+        indices = []
+
+        async def save_part(request):
+            self.assertEqual(request.file_total_parts, 4000)
+            self.assertEqual(len(request.bytes), len(part))
+            indices.append(request.file_part)
+            return True
+
+        with patch('core.telegram_utils.open', return_value=source, create=True), patch(
+            'core.telegram_utils.os.fstat', return_value=SimpleNamespace(st_size=4000 * len(part)),
+        ):
+            handle = self._run(_prepare_telegram_upload(save_part, 'source.bin', 'sample.bin'))
+
+        self.assertEqual(handle.parts, 4000)
+        self.assertEqual(indices, list(range(4000)))
