@@ -137,7 +137,9 @@ docker build -t telestore:local .
 docker build --build-arg VITE_REPOSITORY_URL=https://github.com/YOUR_ORG/TeleStore -t telestore:local .
 ```
 
-The Dockerfile builds frontend and Python dependencies and starts Gunicorn on8000. It does not start PostgreSQL, Redis, workers, Beat or a gateway, and does not perform migrations/collectstatic automatically. Run initialization commands as release tasks. Run worker/Beat commands as separate services from the same image. Provide private persistent volumes and consistent environment; expose static output through your proxy/shared static volume. No Compose deployment is included or implied.
+Build from a clean checkout and supply private configuration and persistent data at runtime. The Docker build context excludes known credential and runtime files at every directory depth. CI checks those exclusions with synthetic files and verifies that public environment examples are retained.
+
+The Dockerfile builds frontend and Python dependencies and starts Gunicorn on port 8000. Start PostgreSQL, Redis, the workers, Beat and any gateway separately. Run migrations and static collection as release tasks. Provide private persistent volumes and consistent environment settings. Serve the collected assets through WhiteNoise or your configured static service.
 
 ## Validate your deployment
 

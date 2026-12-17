@@ -8,6 +8,12 @@ permissions:
   contents: read
 
 jobs:
+  container-context:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/check_container_context.py
+
   python:
     runs-on: ubuntu-24.04
     steps:

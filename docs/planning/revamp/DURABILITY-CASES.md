@@ -315,11 +315,17 @@ The stream regression suite also forces cancellation to be queued immediately be
 
 On disposable PostgreSQL, the launch command verified applied migrations, zero user accounts, closed registration and secure cookie settings. With the Django probes served through a local TLS listener, `check_empty_launch --origin` rejected an untrusted certificate, passed with the test certificate trusted, and rejected HTTP 503 from public readiness while the database itself remained reachable and empty. The tests also reject redirects, cacheable probe responses and invalid bodies.
 
+## Packaged runtime rehearsal
+
+The reviewed Dockerfile built the server and web client from an exported release tree. On a private Docker network with PostgreSQL 16 and Redis, Gunicorn returned liveness 200 and readiness 503 before migrations. Readiness changed to 200 after migrations, the frontend JavaScript loaded, and the launch check confirmed zero users and closed registration. The packaged Procfile processes recorded Beat heartbeats from both worker queues. The packaged PostgreSQL 16 tools dumped and restored that database, and the restored database passed the same launch check. The image excluded the synthetic private files seeded in its build context.
+
 ## Public source
 
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.
 
 The SDK wheel and source archive both include the MIT license. The built web distribution carries the two Geist font binaries alongside their SIL Open Font License notices.
+
+A test Docker build using synthetic files exposed a gap between Git and Docker ignore matching. Nested credentials, Telegram sessions and database files entered the old context. The recursive rules exclude these fixtures and keep the public environment examples. CI uses an actual Docker build and local export to check what enters the image. Build only from a reviewed source checkout. [Docker ignore syntax](https://docs.docker.com/build/concepts/context/#dockerignore-files)
 
 SDK 0.2.0 is available as a versioned wheel and source archive with SHA-256 checksums. The build came from the tagged commit and passed strict package validation with Twine 7. Anonymous downloads matched the release checksums. Separate clean environments installed both distributions, passed the dependency check, and imported `TeleStoreClient` from version 0.2.0. The web quickstart pins the wheel checksum. [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.0)
 
