@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json as _json
 import hashlib
+import math
 import re
 import time
 import os
@@ -242,14 +243,25 @@ class TeleStoreClient:
                 except ServerError as exc:
                     exc.idempotency_key = key
                     raise
-                return response.json(), size, effective_filename, mime
+                try:
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        raise ValueError('Expected an upload object')
+                    if response.status_code == 202 or payload.get('status') == 'pending':
+                        task_id = payload.get('task_id')
+                        if not isinstance(task_id, str) or not task_id:
+                            raise ValueError('Expected an accepted upload task ID')
+                except ValueError as exc:
+                    raise UploadError('Upload response was invalid. Check its status using the upload key.',
+                                      idempotency_key=key) from exc
+                return payload, size, effective_filename, mime
             finally:
                 response.close()
 
     def _wait_for_upload(self, task_id: str, filename: str, size: int, mime: str) -> UploadedFile:
-        started_at = time.monotonic()
+        deadline = None if self.upload_wait_timeout is None else time.monotonic() + self.upload_wait_timeout
         while True:
-            if self.upload_wait_timeout is not None and time.monotonic() - started_at >= self.upload_wait_timeout:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise UploadError(f"Upload did not finish within {self.upload_wait_timeout} seconds.", task_id=task_id)
 
             try:
@@ -257,7 +269,11 @@ class TeleStoreClient:
             except (UploadError, ServerError, AuthenticationError, requests.RequestException) as exc:
                 raise UploadError("Could not check the accepted upload. Resume using its task ID.", task_id=task_id) from exc
             if status.get("status") == "success":
-                return self._build_uploaded_file(status, filename, size, mime)
+                try:
+                    return self._build_uploaded_file(status, filename, size, mime)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise UploadError('The completed upload response was invalid. Check again using its task ID.',
+                                      task_id=task_id, upload_id=status.get('upload_id')) from exc
             if status.get('requires_review') or status.get('phase') == 'review_required':
                 raise UploadError("The storage outcome requires review before any retry.",
                                   task_id=task_id, upload_id=status.get('upload_id'))
@@ -267,9 +283,14 @@ class TeleStoreClient:
 
             try:
                 server_delay = float(status.get('next_poll_after_seconds', 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 server_delay = 0
-            time.sleep(max(self.poll_interval, server_delay))
+            if not math.isfinite(server_delay):
+                server_delay = 0
+            delay = max(self.poll_interval, min(server_delay, 60))
+            if deadline is not None:
+                delay = min(delay, max(0, deadline - time.monotonic()))
+            time.sleep(delay)
 
     def upload(
         self,
@@ -354,7 +375,13 @@ class TeleStoreClient:
 
         try:
             self._raise_for_response(response, UploadError)
-            return cast(Dict[str, Any], response.json())
+            try:
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ValueError('Expected a status object')
+                return payload
+            except ValueError as exc:
+                raise UploadError('Upload status response was invalid.') from exc
         finally:
             response.close()
 

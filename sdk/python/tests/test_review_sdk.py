@@ -59,6 +59,52 @@ def test_wait_for_upload_honors_server_polling_advice():
     sleep.assert_called_once_with(6)
 
 
+def test_server_polling_delay_cannot_extend_the_wait_deadline():
+    client = TeleStoreClient(api_key='sk-test', upload_wait_timeout=1)
+    with patch.object(client, 'get_upload_status', return_value={
+        'status': 'pending', 'next_poll_after_seconds': 3600,
+    }) as poll, patch('telestore.client.time.monotonic', side_effect=[100, 100, 100.25, 101]), patch(
+        'telestore.client.time.sleep',
+    ) as sleep:
+        with pytest.raises(UploadError) as caught:
+            client.wait_for_upload('accepted')
+
+    assert caught.value.task_id == 'accepted'
+    poll.assert_called_once_with('accepted')
+    sleep.assert_called_once_with(0.75)
+
+
+@pytest.mark.parametrize(('hint', 'delay'), [('inf', 2), ('nan', 2), (10**400, 2), (3600, 60)])
+def test_nonfinite_or_excessive_polling_advice_does_not_break_wait(hint, delay):
+    client = TeleStoreClient(api_key='sk-test', upload_wait_timeout=None)
+    with patch.object(client, 'get_upload_status', side_effect=[
+        {'status': 'pending', 'next_poll_after_seconds': hint},
+        {'status': 'success', 'file_id': 'stored', 'view_url': '/view/', 'download_url': '/download/'},
+    ]), patch('telestore.client.time.sleep') as sleep:
+        assert client.wait_for_upload('accepted').file_id == 'stored'
+    sleep.assert_called_once_with(delay)
+
+
+@pytest.mark.parametrize('body', ['not JSON', '[]', '{"status":"success","upload_id":7}'])
+@responses.activate
+def test_invalid_polling_response_preserves_task_id(body):
+    client = TeleStoreClient(api_key='sk-test', base_url='https://example.test')
+    responses.get('https://example.test/files/upload/status/accepted/', body=body, content_type='application/json')
+    with pytest.raises(UploadError) as caught:
+        client.wait_for_upload('accepted')
+    assert caught.value.task_id == 'accepted'
+
+
+@pytest.mark.parametrize('body', ['not JSON', '[]', '{"status":"pending"}'])
+@responses.activate
+def test_invalid_upload_receipt_preserves_replay_key(body):
+    client = TeleStoreClient(api_key='sk-test', base_url='https://example.test')
+    responses.post('https://example.test/files/upload/', body=body, status=202, content_type='application/json')
+    with pytest.raises(UploadError) as caught:
+        client.upload_async(b'file')
+    assert caught.value.idempotency_key == responses.calls[0].request.headers['Idempotency-Key']
+
+
 def test_image_validation_happens_before_upload():
     client = TeleStoreClient(api_key='sk-test')
     with patch('telestore.client.detect_mime_type', return_value='application/pdf'), patch.object(client, 'upload') as upload:

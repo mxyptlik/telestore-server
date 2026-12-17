@@ -99,7 +99,7 @@ with TeleStoreClient(
     client.download(uploaded.file_id, destination="saved-report.pdf")
 ```
 
-Files are private by default. See the [SDK README](sdk/python/README.md) for sharing, background uploads, retries, streaming downloads and recovery. The server checkout includes the SDK and its tests for contract verification. The [SDK 0.2.0 release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.0) provides a wheel, source archive and SHA-256 checksums.
+Files are private by default. See the [SDK README](sdk/python/README.md) for sharing, background uploads, retries, streaming downloads and recovery. The server checkout includes the SDK and its tests for contract verification. The [SDK 0.2.1 release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.1) provides a wheel, source archive and SHA-256 checksums.
 
 ## Repository layout
 

@@ -26,7 +26,7 @@ from .exceptions import (
 )
 from .models import UploadedFile
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "TeleStoreClient",

@@ -6,13 +6,13 @@ Python 3.10 or newer is required by the patched HTTP dependencies.
 
 [Project](https://github.com/mxyptlik/telestore-server) · [Self-hosting](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/SELF_HOSTING.md) · [Issues](https://github.com/mxyptlik/telestore-python/issues)
 
-## Install SDK 0.2.0
+## Install SDK 0.2.1
 
 ```bash
-python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.0/telestore-0.2.0-py3-none-any.whl#sha256=c3b877ea371364964c0e03ea27a2a50ee0eff8f510f6b9bf55fc295ca6af0df2"
+python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl"
 ```
 
-The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.0) also includes the source archive and checksums.
+The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.1) also includes the source archive and SHA-256 checksums.
 
 ## Install from source
 
@@ -67,7 +67,7 @@ client = TeleStoreClient(
 )
 ```
 
-`upload_wait_timeout=None` waits indefinitely. Use the context manager or call `client.close()` when finished.
+`upload_wait_timeout=None` waits indefinitely. Polling delays stay within the configured wait budget, and each HTTP request uses `timeout`. A malformed acceptance response preserves the `idempotency_key`. Errors during polling preserve the `task_id`. Use the context manager or call `client.close()` when finished.
 
 ## Downloads
 

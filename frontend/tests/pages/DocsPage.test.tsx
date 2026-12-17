@@ -53,7 +53,7 @@ describe('public SDK documentation', () => {
   it('shows the hash-pinned wheel for the current Python SDK release', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=installation']}><DocsPage /></MemoryRouter>);
 
-    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.0/telestore-0.2.0-py3-none-any.whl#sha256=c3b877ea371364964c0e03ea27a2a50ee0eff8f510f6b9bf55fc295ca6af0df2"')).toBeVisible();
+    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl#sha256=ac48219b77605602c76576e20645a07e09dbbfc82dea10d07f5b957942daec5c"')).toBeVisible();
     expect(screen.queryByText('python -m pip install telestore')).not.toBeInTheDocument();
   });
   it('links contribution instructions to issues and pull requests', () => {

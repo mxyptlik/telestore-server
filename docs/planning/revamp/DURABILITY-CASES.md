@@ -331,6 +331,8 @@ The advisory checks reported no known vulnerabilities for the frontend lockfile,
 
 ## Public source
 
+SDK 0.2.1 limits the time spent sleeping between polls to the remaining wait budget and ignores non-finite server polling hints. Malformed acceptance and polling responses preserve the request key or task ID needed for recovery. The web quickstart pins the 0.2.1 wheel checksum. [SDK 0.2.1 release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.1)
+
 The release uses two new Git histories for the [server and web client](https://github.com/mxyptlik/telestore-server) and the [standalone Python SDK](https://github.com/mxyptlik/telestore-python). Both repositories accept private vulnerability reports. The server includes the SDK source used by its integration checks. The source export omitted private runtime state and archived QA evidence and planning attachments. The historical repository remains private. The SDK wheel and source distribution were built as version 0.2.0.
 
 The SDK wheel and source archive both include the MIT license. The built web distribution carries the two Geist font binaries alongside their SIL Open Font License notices.

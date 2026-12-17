@@ -7,7 +7,7 @@ import Brand from '../components/Brand';
 import { PROJECT_ISSUES_URL, REPOSITORY_URL } from '../lib/project';
 import './docs.css';
 
-const SDK_INSTALL_COMMAND = 'python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.0/telestore-0.2.0-py3-none-any.whl#sha256=c3b877ea371364964c0e03ea27a2a50ee0eff8f510f6b9bf55fc295ca6af0df2"';
+const SDK_INSTALL_COMMAND = 'python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl#sha256=ac48219b77605602c76576e20645a07e09dbbfc82dea10d07f5b957942daec5c"';
 
 const topics = [
   { id: 'quickstart', label: 'Quickstart', description: 'Upload your first file.' },
@@ -195,7 +195,7 @@ npm run build`}</Code>
       return (
         <>
           <Section title="From the public SDK release">
-            <p>With Python 3.10 or newer, install the verified wheel for SDK 0.2.0.</p>
+            <p>With Python 3.10 or newer, install the verified wheel for SDK 0.2.1.</p>
             <Code language="shell">{SDK_INSTALL_COMMAND}</Code>
           </Section>
           <Section title="From a server checkout">
