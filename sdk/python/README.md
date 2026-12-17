@@ -6,6 +6,14 @@ Python 3.10 or newer is required by the patched HTTP dependencies.
 
 [Project](https://github.com/mxyptlik/telestore-server) · [Self-hosting](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/SELF_HOSTING.md) · [Issues](https://github.com/mxyptlik/telestore-python/issues)
 
+## Install SDK 0.2.0
+
+```bash
+python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.0/telestore-0.2.0-py3-none-any.whl#sha256=c3b877ea371364964c0e03ea27a2a50ee0eff8f510f6b9bf55fc295ca6af0df2"
+```
+
+The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.0) also includes the source archive and checksums.
+
 ## Install from source
 
 From the repository root:
@@ -14,7 +22,7 @@ From the repository root:
 python -m pip install .
 ```
 
-This installs the SDK version in this checkout. Published packages may differ; this README does not assume a matching release is already on PyPI. From the server checkout, use `python -m pip install ./sdk/python`. The backend reference environment uses Python 3.11.
+From the server checkout, use `python -m pip install ./sdk/python`. The backend reference environment uses Python 3.11.
 
 ## First upload
 

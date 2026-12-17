@@ -126,7 +126,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Map the server, web client and SDK paths and pass the 200-case PostgreSQL matrix, including 75 edge cases. See the [case ledger](DURABILITY-CASES.md).
 - [x] Verify Telegram Bot API and Telethon transfers with synthetic files. Verify queued work survives worker unavailability and verify recovery from a live replica.
 - [x] Verify the staging PostgreSQL database has zero user rows immediately following migrations and before creating the isolated test fixture.
-- [x] Publish and verify anonymous Git access to the new MIT-licensed server and Python SDK repositories. Build the SDK wheel and source archive.
+- [x] Publish and verify anonymous Git access to the new MIT-licensed server and Python SDK repositories. Publish SDK 0.2.0 and verify anonymous wheel and source archive downloads and clean installs.
 - [x] Rehearse the published Procfile processes and nginx configuration over trusted HTTPS. Verify zero users and closed registration before creating a synthetic test account, then round-trip an actual multi-chunk upload through the proxy.
 - [x] Verify that web liveness stays available while database readiness fails before migrations and during a PostgreSQL outage, then recovers after restart.
 - [ ] Provision a fresh database on the intended hosting platform. Verify zero account rows after migrations, disable password and Google registration, and validate HTTPS and deployment settings on that platform.

@@ -49,10 +49,10 @@ describe('public SDK documentation', () => {
     expect(screen.getByText(/python manage.py check_empty_launch/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Open the repository' })).toHaveAttribute('href', 'https://github.com/mxyptlik/telestore-server');
   });
-  it('installs the current Python SDK from the public source revision', () => {
+  it('shows the hash-pinned wheel for the current Python SDK release', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=installation']}><DocsPage /></MemoryRouter>);
 
-    expect(screen.getByText(/python -m pip install "git\+https:\/\/github\.com\/mxyptlik\/telestore-python\.git@[a-f0-9]{40}"/)).toBeVisible();
+    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.0/telestore-0.2.0-py3-none-any.whl#sha256=c3b877ea371364964c0e03ea27a2a50ee0eff8f510f6b9bf55fc295ca6af0df2"')).toBeVisible();
     expect(screen.queryByText('python -m pip install telestore')).not.toBeInTheDocument();
   });
   it('links contribution instructions to issues and pull requests', () => {

@@ -315,6 +315,8 @@ The release uses two new Git histories for the [server and web client](https://g
 
 The SDK wheel and source archive both include the MIT license. The built web distribution carries the two Geist font binaries alongside their SIL Open Font License notices.
 
-The web quickstart pins a public SDK commit. Running its install command in a fresh target installed and imported SDK 0.2.0. The package index still showed version 0.1.0 during this verification. [PyPI release history](https://pypi.org/project/telestore/#history)
+SDK 0.2.0 is available as a versioned wheel and source archive with SHA-256 checksums. The build came from the tagged commit and passed strict package validation with Twine 7. Anonymous downloads matched the release checksums. Separate clean environments installed both distributions, passed the dependency check, and imported `TeleStoreClient` from version 0.2.0. The web quickstart pins the wheel checksum. [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.0)
+
+PyPI still serves version 0.1.0. Publishing there requires access to the existing PyPI project. [PyPI release history](https://pypi.org/project/telestore/#history)
 
 When Docker Hub throttled the PostgreSQL image pull, the public Python check failed before any tests ran. The workflow now starts PostgreSQL on the Ubuntu 24.04 runner and queries its major version over the same TCP connection used for the database suite. [GitHub runner software](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md#postgresql)

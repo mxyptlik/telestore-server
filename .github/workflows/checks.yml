@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: python -m pip install -r requirements.txt -e './sdk/python[dev]' build
+      - run: python -m pip install -r requirements.txt -e './sdk/python[dev]' build 'twine>=7,<8'
       - run: python -m pytest -q
       - name: Start and verify PostgreSQL 16 on the runner
         run: |
@@ -32,7 +32,8 @@ jobs:
           TELESTORE_TEST_POSTGRES_URL: postgresql://postgres:tests-only@127.0.0.1:5432/postgres
       - run: python manage.py check --settings=TeleStore.settings_test
       - run: python manage.py makemigrations --check --dry-run --settings=TeleStore.settings_test
-      - run: python -m build sdk/python
+      - run: python -m build --outdir dist/sdk sdk/python
+      - run: python -m twine check --strict dist/sdk/*
 
   sdk-minimum-python:
     runs-on: ubuntu-latest
