@@ -24,7 +24,10 @@ from django.core.files import File
 from django.middleware.csrf import CsrfViewMiddleware
 from core.models import StoredFile, User, APIKey, DiningRoomMember, Bot, DiningRoom, UploadJob, ResumableUpload, StagedObject, SchedulingAccount
 from core.tasks import dispatch_upload_job, remove_resumable_receipt_bytes
-from core.staging import StagingNotFoundError, StagingError, StagingIntegrityError, get_staging_backend, upload_file_limit, verify_staging_location
+from core.staging import (
+    DEFAULT_CHUNK_SIZE, StagingCapacityError, StagingNotFoundError, StagingError, StagingIntegrityError,
+    ensure_disk_capacity, get_staging_backend, raise_if_disk_full, upload_file_limit, verify_staging_location,
+)
 from core.upload_execution import create_attempt_and_outbox, publish_outbox_entry
 from celery.result import AsyncResult
 from core.telegram_utils import (
@@ -52,6 +55,7 @@ from .downloads import UnsatisfiableRange, parse_byte_range
 
 
 logger = logging.getLogger(__name__)
+UPLOAD_STORAGE_FULL_MESSAGE = 'Temporary upload storage is full. Retry later.'
 
 
 def safe_file_response(view):
@@ -257,13 +261,6 @@ def build_file_payload(stored_file: StoredFile, request):
     }
 
 
-def save_upload_to_path(uploaded_file, target_path):
-    os.makedirs(os.path.dirname(target_path), exist_ok=True)
-    with open(target_path, 'wb') as target:
-        for chunk in uploaded_file.chunks():
-            target.write(chunk)
-
-
 def upsert_stored_file_record(*, file_id, message_id, uploaded_file, mime_type, file_size, user, api_key, bot, channel, is_large_file):
     file_id = str(file_id)
     defaults = {
@@ -315,13 +312,19 @@ def upsert_stored_file_record(*, file_id, message_id, uploaded_file, mime_type, 
 def upload_small_file_immediately(*, uploaded_file, mime_type, file_size, user, api_key, channel):
     used_user_client = False
     bot = None
-
-    with tempfile.NamedTemporaryFile(delete=False) as temp_file:
-        for chunk in uploaded_file.chunks():
-            temp_file.write(chunk)
-        temp_file_path = temp_file.name
+    temp_file_path = None
 
     try:
+        try:
+            with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+                temp_file_path = temp_file.name
+                directory = os.path.dirname(temp_file_path)
+                for chunk in uploaded_file.chunks(chunk_size=DEFAULT_CHUNK_SIZE):
+                    ensure_disk_capacity(directory, len(chunk))
+                    temp_file.write(chunk)
+        except OSError as exc:
+            raise_if_disk_full(exc)
+            raise
         try:
             file_id, message_id, bot = upload_file_with_bot_pool(temp_file_path, mime_type, channel.chat_id)
         except TelegramSendOutcomeUnknown:
@@ -349,8 +352,11 @@ def upload_small_file_immediately(*, uploaded_file, mime_type, file_size, user, 
             is_large_file=False,
         )
     finally:
-        if os.path.exists(temp_file_path):
-            os.unlink(temp_file_path)
+        if temp_file_path is not None:
+            try:
+                os.unlink(temp_file_path)
+            except FileNotFoundError:
+                pass
 
 
 def mark_upload_job_failed(upload_job, message):
@@ -448,7 +454,14 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
     }.get(backend_name)
     if backend_kind is None:
         raise StagingError(f'Unsupported configured staging backend {backend_name!r}')
-    staged = backend.write(uploaded_file.chunks())
+    try:
+        staged = backend.write(uploaded_file.chunks(chunk_size=DEFAULT_CHUNK_SIZE))
+    except StagingCapacityError as exc:
+        if idempotency_key:
+            existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
+            if existing:
+                return _replay_upload_job(existing, uploaded_file, api_key)
+        raise UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507) from exc
     logger.info(
         "Upload staged filename=%s size=%s user_id=%s api_key_id=%s key=%s",
         uploaded_file.name,
@@ -703,22 +716,37 @@ def upload_file_view(request):
     # Update last used timestamp
     api_key.last_used = timezone.now()
     api_key.save(update_fields=['last_used'])
-    
-    # Check if file was provided
-    if 'file' not in request.FILES:
-        return JsonResponse({
-            "error": "No file provided",
-            "status": "error"
-        }, status=400)
-    
-    uploaded_file = request.FILES['file']
-    file_size = uploaded_file.size
+
     idempotency_key = ''
+    previous_job = None
     if 'Idempotency-Key' in request.headers:
         try:
             idempotency_key = f"api:{uuid.UUID(request.headers['Idempotency-Key'])}"
         except ValueError:
             return JsonResponse({'error': 'Idempotency-Key must be a UUID.'}, status=400)
+        previous_job = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
+
+    parse_limit = upload_file_limit()
+    if previous_job and previous_job.api_key_id == api_key.pk:
+        parse_limit = max(parse_limit, previous_job.size_bytes)
+    request.upload_parse_limit_bytes = parse_limit
+    
+    # Check if file was provided
+    files = request.FILES
+    if getattr(request, 'upload_storage_full', False):
+        return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
+    if getattr(request, 'upload_size_limit_exceeded', False):
+        if previous_job:
+            return JsonResponse({'error': 'The upload key is already in use for a different request.'}, status=409)
+        return upload_size_rejection(parse_limit + 1)
+    if 'file' not in files:
+        return JsonResponse({
+            "error": "No file provided",
+            "status": "error"
+        }, status=400)
+    
+    uploaded_file = files['file']
+    file_size = uploaded_file.size
 
     rejection = upload_size_rejection(file_size)
     if rejection is not None:
@@ -780,6 +808,8 @@ def upload_file_view(request):
         return JsonResponse({'error': 'The upload key is already in use for a different request.'}, status=409)
     except UploadAdmissionRejected as exc:
         return exc.response()
+    except StagingCapacityError:
+        return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
     except ChatNotFoundError as e:
         return JsonResponse({
             "error": str(e),
@@ -876,13 +906,19 @@ def upload_file_session_view(request):
     """
     user = request.user
 
-    if 'file' not in request.FILES:
+    request.upload_parse_limit_bytes = upload_file_limit()
+    files = request.FILES
+    if getattr(request, 'upload_storage_full', False):
+        return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
+    if getattr(request, 'upload_size_limit_exceeded', False):
+        return upload_size_rejection(request.upload_parse_limit_bytes + 1)
+    if 'file' not in files:
         return JsonResponse({
             "error": "No file provided",
             "status": "error"
         }, status=400)
 
-    uploaded_file = request.FILES['file']
+    uploaded_file = files['file']
     file_size = uploaded_file.size
     rejection = upload_size_rejection(file_size)
     if rejection is not None:

@@ -2,7 +2,7 @@ import os
 import logging
 from celery import shared_task
 from .models import StoredFile, UploadJob, ResumableUpload
-from .staging import StagingConfigurationError, StagingUnavailableError, verify_staging_location
+from .staging import StagingCapacityError, StagingConfigurationError, StagingUnavailableError, verify_staging_location
 from .upload_execution import StaleUploadState
 from .telegram_utils import (
     upload_file_via_owned_session_async,
@@ -270,6 +270,11 @@ def record_pre_send_failure(claim, error, *, during_telegram_preparation=False):
             claim,
             reason_code='telegram_preparation_unavailable' if temporary else 'telegram_preparation_failed',
             message='The file could not be prepared for posting to Telegram.', retry_eligible=temporary,
+        )
+    if isinstance(error, StagingCapacityError):
+        return mark_attempt_confirmed_failure(
+            claim, reason_code='staging_capacity_unavailable',
+            message='The worker needs more available disk space before transfer.', retry_eligible=True,
         )
     if isinstance(error, StagingUnavailableError):
         return mark_attempt_confirmed_failure(

@@ -1,6 +1,7 @@
 import os
 import tempfile
 import json
+from functools import partial
 from io import StringIO
 from urllib.parse import urlparse
 from unittest.mock import Mock, patch
@@ -93,6 +94,168 @@ class HardeningTests(TestCase):
         upload = SimpleUploadedFile("hello.txt", b"hello", content_type="text/plain")
         response = self.client.post("/files/upload/", {"file": upload}, HTTP_X_API_KEY="sk-invalid")
         self.assertEqual(response.status_code, 401)
+
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    @patch('files.views.publish_outbox_entry')
+    def test_low_disk_rejects_both_multipart_routes_without_accepting_job(self, publish):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        self.client.force_login(self.user)
+        paths = ['/files/upload/', '/files/upload/session/']
+        with tempfile.TemporaryDirectory() as directory, self.settings(UPLOAD_STAGING_DIR=directory):
+            with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=14)):
+                for path in paths:
+                    with self.subTest(path=path):
+                        response = self.client.post(path, {'file': SimpleUploadedFile('data.bin', b'hello')},
+                                                    HTTP_X_API_KEY=self.raw_key)
+                        self.assertEqual(response.status_code, 507)
+                        self.assertEqual(response.json()['status'], 'error')
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        self.assertFalse(UploadJob.objects.exists())
+        self.assertFalse(StagedObject.objects.exists())
+        publish.assert_not_called()
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1, UPLOAD_DISK_MIN_FREE_BYTES=10)
+    @patch('files.views.publish_outbox_entry', return_value=None)
+    def test_multipart_parser_disk_floor_rejects_before_staging_and_allows_retry(self, publish):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        client.get('/auth/csrf/')
+        headers = {
+            'HTTP_X_API_KEY': self.raw_key,
+            'HTTP_X_CSRFTOKEN': client.cookies['csrftoken'].value,
+            'HTTP_IDEMPOTENCY_KEY': str(uuid4()),
+        }
+        with tempfile.TemporaryDirectory() as incoming, tempfile.TemporaryDirectory() as staging:
+            with self.settings(FILE_UPLOAD_TEMP_DIR=incoming, UPLOAD_STAGING_DIR=staging):
+                with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=14)):
+                    for path in ('/files/upload/', '/files/upload/session/'):
+                        with self.subTest(path=path):
+                            response = client.post(path, {'file': SimpleUploadedFile('data.bin', b'hello')}, **headers)
+                            self.assertEqual(response.status_code, 507)
+                            self.assertEqual(list(Path(incoming).iterdir()), [])
+                            self.assertEqual(list(Path(staging).iterdir()), [])
+                self.assertFalse(UploadJob.objects.exists())
+                publish.assert_not_called()
+
+                response = client.post('/files/upload/', {'file': SimpleUploadedFile('data.bin', b'hello')}, **headers)
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(list(Path(incoming).iterdir()), [])
+                self.assertEqual(Path(UploadJob.objects.get().staged_path).read_bytes(), b'hello')
+        publish.assert_called_once()
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1, UPLOAD_DISK_MIN_FREE_BYTES=1)
+    def test_multipart_parser_os_disk_full_during_create_write_or_flush(self):
+        import errno
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as incoming, tempfile.TemporaryDirectory() as staging:
+            with self.settings(FILE_UPLOAD_TEMP_DIR=incoming, UPLOAD_STAGING_DIR=staging):
+                for method in ('new_file', 'receive_data_chunk', 'file_complete'):
+                    with self.subTest(method=method):
+                        with patch(f'django.core.files.uploadhandler.TemporaryFileUploadHandler.{method}',
+                                   side_effect=OSError(errno.ENOSPC, 'full')):
+                            response = self.client.post('/files/upload/', {'file': SimpleUploadedFile('data.bin', b'hello')},
+                                                        HTTP_X_API_KEY=self.raw_key)
+                            self.assertEqual(response.status_code, 507)
+                        self.assertEqual(list(Path(incoming).iterdir()), [])
+                        self.assertEqual(list(Path(staging).iterdir()), [])
+        self.assertFalse(UploadJob.objects.exists())
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1, UPLOAD_MAX_FILE_BYTES=4, UPLOAD_DISK_MIN_FREE_BYTES=1)
+    @patch('files.views.publish_outbox_entry', return_value=None)
+    def test_multipart_parser_enforces_actual_byte_limit_before_staging(self, publish):
+        from pathlib import Path
+
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        client.get('/auth/csrf/')
+        headers = {'HTTP_X_API_KEY': self.raw_key, 'HTTP_X_CSRFTOKEN': client.cookies['csrftoken'].value}
+        with tempfile.TemporaryDirectory() as incoming, tempfile.TemporaryDirectory() as staging:
+            with self.settings(FILE_UPLOAD_TEMP_DIR=incoming, UPLOAD_STAGING_DIR=staging):
+                for path in ('/files/upload/', '/files/upload/session/'):
+                    with self.subTest(path=path):
+                        response = client.post(path, {'file': SimpleUploadedFile('data.bin', b'12345')}, **headers)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json()['code'], 'file_size_limit')
+                        self.assertEqual(response.json()['max_file_bytes'], 4)
+                        self.assertEqual(list(Path(incoming).iterdir()), [])
+                        self.assertEqual(list(Path(staging).iterdir()), [])
+                multiple = client.post('/files/upload/', {'file': [SimpleUploadedFile('one.bin', b'12'),
+                    SimpleUploadedFile('two.bin', b'345')]}, **headers)
+                self.assertEqual(multiple.status_code, 400)
+                self.assertEqual(multiple.json()['code'], 'file_size_limit')
+                self.assertEqual(list(Path(incoming).iterdir()), [])
+                self.assertFalse(UploadJob.objects.exists())
+                publish.assert_not_called()
+                response = client.post('/files/upload/session/', {'file': SimpleUploadedFile('data.bin', b'1234')}, **headers)
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(Path(UploadJob.objects.get().staged_path).read_bytes(), b'1234')
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1, UPLOAD_MAX_FILE_BYTES=5, UPLOAD_DISK_MIN_FREE_BYTES=1)
+    @patch('files.views.publish_outbox_entry', return_value=None)
+    def test_disk_backed_idempotent_replay_survives_a_reduced_upload_limit(self, publish):
+        from pathlib import Path
+        from uuid import uuid4
+
+        headers = {'HTTP_X_API_KEY': self.raw_key, 'HTTP_IDEMPOTENCY_KEY': str(uuid4())}
+        with tempfile.TemporaryDirectory() as incoming, tempfile.TemporaryDirectory() as staging:
+            with self.settings(FILE_UPLOAD_TEMP_DIR=incoming, UPLOAD_STAGING_DIR=staging):
+                first = self.client.post('/files/upload/', {'file': SimpleUploadedFile('data.bin', b'12345')}, **headers)
+                self.assertEqual(first.status_code, 202)
+                with self.settings(UPLOAD_MAX_FILE_BYTES=4):
+                    retry = self.client.post('/files/upload/', {'file': SimpleUploadedFile('data.bin', b'12345')}, **headers)
+                    self.assertEqual(retry.status_code, 202)
+                    self.assertEqual(retry.json()['task_id'], first.json()['task_id'])
+                    changed = self.client.post('/files/upload/', {'file': SimpleUploadedFile('data.bin', b'123456')}, **headers)
+                    self.assertEqual(changed.status_code, 409)
+                self.assertEqual(list(Path(incoming).iterdir()), [])
+                self.assertEqual(len(list(Path(staging).iterdir())), 1)
+        self.assertEqual(UploadJob.objects.count(), 1)
+        publish.assert_called_once()
+
+    @override_settings(UPLOAD_DIRECT_ENABLED=True, UPLOAD_DIRECT_MAX_BYTES=1024, UPLOAD_DISK_MIN_FREE_BYTES=10)
+    @patch('files.views.upload_file_with_bot_pool')
+    def test_direct_upload_low_disk_discards_temporary_file_without_sending(self, send):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        create_temp_file = tempfile.NamedTemporaryFile
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('files.views.tempfile.NamedTemporaryFile', side_effect=partial(create_temp_file, dir=directory)):
+                with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=14)):
+                    response = self.client.post('/files/upload/?direct=true',
+                        {'file': SimpleUploadedFile('direct.txt', b'hello')}, HTTP_X_API_KEY=self.raw_key)
+            self.assertEqual(response.status_code, 507)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        send.assert_not_called()
+        self.assertFalse(StoredFile.objects.exists())
+
+    @patch('files.views.upload_file_with_bot_pool')
+    def test_direct_upload_source_failure_removes_partially_written_file(self, send):
+        from pathlib import Path
+        from files.views import upload_small_file_immediately
+
+        def broken_source():
+            yield b'hello'
+            raise RuntimeError('source failed')
+
+        source = Mock()
+        source.chunks.return_value = broken_source()
+        create_temp_file = tempfile.NamedTemporaryFile
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('files.views.tempfile.NamedTemporaryFile', side_effect=partial(create_temp_file, dir=directory)):
+                with self.assertRaises(RuntimeError):
+                    upload_small_file_immediately(uploaded_file=source, mime_type='text/plain', file_size=10,
+                        user=self.user, api_key=self.api_key, channel=self.channel)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        send.assert_not_called()
+        self.assertFalse(StoredFile.objects.exists())
 
     @override_settings(UPLOAD_DIRECT_ENABLED=True, UPLOAD_DIRECT_MAX_BYTES=1024)
     @patch('files.views.upload_file_with_bot_pool')

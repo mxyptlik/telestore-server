@@ -13,7 +13,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Union
 from uuid import UUID, uuid4
+import errno
 import os
+import shutil
 import tempfile
 
 from django.conf import settings
@@ -47,6 +49,10 @@ class StagingUnavailableError(StagingError):
     """A temporary failure prevented reading retained bytes from staging."""
 
 
+class StagingCapacityError(StagingUnavailableError):
+    """A local staging or scratch volume cannot safely accept more bytes."""
+
+
 class StagingIntegrityError(StagingError):
     """Staged content does not match its expected size or checksum."""
 
@@ -57,6 +63,16 @@ class StagingWriteError(StagingError):
 
 class UnsupportedStagingBackendError(StagingError):
     """The requested staging backend is declared but not implemented."""
+
+
+def ensure_disk_capacity(directory: Union[str, os.PathLike[str]], required_bytes: int) -> None:
+    if shutil.disk_usage(directory).free - required_bytes < settings.UPLOAD_DISK_MIN_FREE_BYTES:
+        raise StagingCapacityError('Temporary upload storage is full.')
+
+
+def raise_if_disk_full(error: Exception) -> None:
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)):
+        raise StagingCapacityError('Temporary upload storage is full.') from error
 
 
 @dataclass(frozen=True)
@@ -136,6 +152,7 @@ class FilesystemStagingBackend(StagingBackend):
                     data = self._coerce_chunk(chunk)
                     if not data:
                         continue
+                    ensure_disk_capacity(self.root, len(data))
                     target.write(data)
                     digest.update(data)
                     size_bytes += len(data)
@@ -147,6 +164,7 @@ class FilesystemStagingBackend(StagingBackend):
             self._remove_if_exists(ready_path)
             if isinstance(exc, StagingError):
                 raise
+            raise_if_disk_full(exc)
             raise StagingWriteError('Unable to write staged upload content') from exc
 
         return StagedObject(
@@ -220,6 +238,7 @@ class FilesystemStagingBackend(StagingBackend):
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
+            raise_if_disk_full(exc)
             raise StagingConfigurationError(f'Unable to create staging root {self.root}') from exc
         if not self.root.is_dir():
             raise StagingConfigurationError(f'Staging root {self.root} is not a directory')
@@ -279,10 +298,15 @@ class S3StagingBackend(StagingBackend):
         digest = sha256()
         size_bytes = 0
         key = '/'.join(part for part in (self.prefix, f'{uuid4().hex}.ready') if part)
+        spool_memory_limit = DEFAULT_CHUNK_SIZE * 4
         try:
-            with tempfile.SpooledTemporaryFile(max_size=DEFAULT_CHUNK_SIZE * 4, mode='w+b') as spool:
+            spool_directory = tempfile.gettempdir()
+            with tempfile.SpooledTemporaryFile(max_size=spool_memory_limit, mode='w+b', dir=spool_directory) as spool:
                 for chunk in chunks:
                     data = FilesystemStagingBackend._coerce_chunk(chunk)
+                    if size_bytes + len(data) > spool_memory_limit:
+                        required = len(data) if size_bytes > spool_memory_limit else size_bytes + len(data)
+                        ensure_disk_capacity(spool_directory, required)
                     spool.write(data)
                     digest.update(data)
                     size_bytes += len(data)
@@ -294,6 +318,7 @@ class S3StagingBackend(StagingBackend):
         except Exception as exc:
             if isinstance(exc, StagingError):
                 raise
+            raise_if_disk_full(exc)
             raise StagingWriteError('Unable to write staged S3 upload content') from exc
         return StagedObject(key=key, path=Path(key), size_bytes=size_bytes, sha256=digest.hexdigest())
 
@@ -407,9 +432,15 @@ def materialize_for_transfer(backend: StagingBackend, staged: StagedReference, *
         if expected_sha256 is not None:
             return backend.verify(staged, expected_size=expected_size, expected_sha256=expected_sha256).path, False
         return backend.stat(staged).path, False
-    scratch_dir = Path(getattr(settings, 'UPLOAD_SCRATCH_DIR', tempfile.gettempdir()))
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    fd, raw_path = tempfile.mkstemp(suffix=suffix, dir=scratch_dir)
+    scratch_dir = Path(getattr(settings, 'UPLOAD_SCRATCH_DIR', None) or tempfile.gettempdir())
+    try:
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        if expected_size is not None:
+            ensure_disk_capacity(scratch_dir, expected_size)
+        fd, raw_path = tempfile.mkstemp(suffix=suffix, dir=scratch_dir)
+    except OSError as exc:
+        raise_if_disk_full(exc)
+        raise
     path = Path(raw_path)
     try:
         digest = sha256()
@@ -420,6 +451,7 @@ def materialize_for_transfer(backend: StagingBackend, staged: StagedReference, *
                 written += len(chunk)
                 if maximum and written > maximum:
                     raise StagingWriteError('Worker scratch capacity would be exceeded')
+                ensure_disk_capacity(scratch_dir, len(chunk))
                 target.write(chunk)
                 digest.update(chunk)
             if expected_size is not None and written != expected_size:
@@ -428,7 +460,8 @@ def materialize_for_transfer(backend: StagingBackend, staged: StagedReference, *
                 raise StagingIntegrityError('Transfer scratch checksum differs from receipt')
             target.flush()
             os.fsync(target.fileno())
-    except Exception:
+    except Exception as exc:
         path.unlink(missing_ok=True)
+        raise_if_disk_full(exc)
         raise
     return path, True

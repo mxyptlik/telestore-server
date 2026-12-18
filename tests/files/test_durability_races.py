@@ -12,8 +12,8 @@ from django.db import connection, connections
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from core.models import ResumableUpload, TelegramChannel, UploadJob, User
-from core.staging import StagingIntegrityError
+from core.models import APIKey, ResumableUpload, TelegramChannel, UploadJob, User
+from core.staging import StagingCapacityError, StagingIntegrityError
 from core.tasks import cleanup_expired_resumable_uploads
 from files.views import complete_resumable_upload, create_resumable_upload, create_upload_job, resumable_upload_chunk
 
@@ -99,6 +99,49 @@ class ReceiptBoundaryTests(TestCase):
                                   channel=self.channel, mime_type='application/octet-stream')
             self.assertFalse(UploadJob.objects.exists())
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_disk_floor_during_finalization_preserves_receipt_for_retry(self):
+        with TemporaryDirectory() as directory, TemporaryDirectory() as staging, self.settings(UPLOAD_STAGING_DIR=staging):
+            path = Path(directory) / 'receipt.part'
+            path.write_bytes(b'data')
+            receipt = receipt_for(self.user, self.channel, path, 4, 4)
+            request = RequestFactory().post('/')
+            request.user = self.user
+
+            with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=13)):
+                self.assertEqual(complete_resumable_upload(request, receipt.pk).status_code, 507)
+            self.assertFalse(UploadJob.objects.exists())
+            self.assertEqual(path.read_bytes(), b'data')
+            self.assertEqual(list(Path(staging).iterdir()), [])
+
+            with patch('files.views.publish_outbox_entry', return_value=None):
+                self.assertEqual(complete_resumable_upload(request, receipt.pk).status_code, 202)
+            receipt.refresh_from_db()
+            self.assertEqual(receipt.upload_job_id, UploadJob.objects.get().pk)
+            self.assertFalse(path.exists())
+
+    def test_concurrent_accepted_api_request_survives_duplicate_disk_pressure(self):
+        from hashlib import sha256
+        from uuid import uuid4
+
+        key = APIKey.objects.create(user=self.user, key=APIKey.generate_key())
+        request_key = f'api:{uuid4()}'
+        source = SimpleUploadedFile('data.bin', b'data')
+
+        def accepted_elsewhere(_chunks):
+            UploadJob.objects.create(user=self.user, api_key=key, channel=self.channel,
+                original_filename=source.name, size_bytes=source.size, mime_type='application/octet-stream',
+                idempotency_key=request_key, task_id='accepted-task',
+                verification_evidence={'server_sha256': sha256(b'data').hexdigest()})
+            raise StagingCapacityError('disk is temporarily full')
+
+        with patch('files.views.get_staging_backend') as backend:
+            backend.return_value.write.side_effect = accepted_elsewhere
+            job, task = create_upload_job(uploaded_file=source, user=self.user, api_key=key,
+                channel=self.channel, mime_type='application/octet-stream', idempotency_key=request_key)
+        self.assertEqual(job.pk, UploadJob.objects.get().pk)
+        self.assertEqual(task.id, 'accepted-task')
 
     def test_finalization_ack_survives_unlink_failure_and_cleaner_keeps_job(self):
         with TemporaryDirectory() as directory:

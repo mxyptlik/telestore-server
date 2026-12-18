@@ -57,7 +57,7 @@ API uploads return HTTP 202 with a task ID by default, including small files. Pa
 | `UPLOAD_SCRATCH_DIR` | `upload_scratch` | Temporary worker-local copy when an object-store source needs a path. | Put it on a writable local disk. |
 | `UPLOAD_STAGING_MAX_BYTES` | configured in `.env.example` | Maximum retained bytes in accepted staging records across the deployment. | Leave disk headroom for incoming requests and partial browser receipts, which are outside this count. |
 | `UPLOAD_SCRATCH_MAX_BYTES` | configured in `.env.example` | Maximum size of one temporary materialized S3 upload. | Leave disk headroom for all workers' concurrent copies. |
-| `UPLOAD_DISK_MIN_FREE_BYTES` | configured in `.env.example` | Free-disk floor below which receipt/materialization is rejected. | Reserve space for OS logs and recovery. |
+| `UPLOAD_DISK_MIN_FREE_BYTES` | configured in `.env.example` | Free-disk floor checked as multipart parser files, browser receipts, filesystem staging, direct upload temporary files, S3 disk spools and worker scratch files grow. | Reserve space for OS logs and recovery, and allow headroom for concurrent writers. |
 | `UPLOAD_DIRECT_ENABLED` | `False` | Enables explicit API `?direct=true` small-file relay. | Enable only for measured small uploads; it has no durable retry bytes. |
 | `UPLOAD_DIRECT_MAX_BYTES` | 5 MiB | Ceiling for explicit direct mode. | Keep modest so web requests do not become long transfers. |
 | `UPLOAD_RESUMABLE_DIR` | `upload_resumable` | Private partial browser receipt directory. | Put it on a durable shared mount if web processes are separate. |

@@ -74,6 +74,42 @@ class UploadOperationModelTests(TestCase):
             self.assertFalse(ResourceLease.objects.filter(upload_attempt=attempt, state=ResourceLease.STATE_ACTIVE).exists())
         send.assert_not_called()
 
+    @override_settings(UPLOAD_STAGING_BACKEND='s3', UPLOAD_STAGING_DOMAIN='local',
+                       UPLOAD_STAGING_S3_BUCKET='test-bucket', UPLOAD_RETRY_DELAYS_SECONDS=[5],
+                       UPLOAD_RETRY_JITTER_RATIO=0)
+    @patch('core.tasks.start_attempt_heartbeat', return_value=None)
+    @patch('core.tasks.upload_file_with_bot_pool')
+    @patch('core.staging.materialize_for_transfer')
+    def test_worker_disk_pressure_releases_capacity_and_retains_retry_source(self, materialize, send, heartbeat):
+        from core.staging import StagingCapacityError
+        from core.tasks import upload_bot_file_task
+        from core.upload_execution import create_attempt_and_outbox
+
+        Bot.objects.create(name='worker-bot', username='worker-bot', token='fixture:token')
+        staged = StagedObject.objects.create(
+            upload_job=self.job, backend_kind='s3', backend_alias='s3', object_key='fixture.ready',
+            storage_domain='local', expected_size_bytes=123, actual_size_bytes=123,
+            state=StagedObject.STATE_READY,
+        )
+        self.job.staged_object = staged
+        self.job.save(update_fields=['staged_object'])
+        materialize.side_effect = StagingCapacityError('disk is full')
+        attempt, _ = create_attempt_and_outbox(self.job.pk)
+
+        with self.assertRaises(StagingCapacityError):
+            upload_bot_file_task.run(self.job.pk)
+
+        self.job.refresh_from_db()
+        attempt.refresh_from_db()
+        staged.refresh_from_db()
+        self.assertEqual(self.job.phase, UploadJob.PHASE_RETRY_WAIT)
+        self.assertEqual(self.job.reason_code, 'staging_capacity_unavailable')
+        self.assertEqual(staged.state, StagedObject.STATE_READY)
+        self.assertTrue(attempt.retry_eligible)
+        self.assertIsNone(attempt.send_intent_at)
+        self.assertFalse(ResourceLease.objects.filter(upload_attempt=attempt, state=ResourceLease.STATE_ACTIVE).exists())
+        send.assert_not_called()
+
     @override_settings(UPLOAD_STAGING_BACKEND='s3', UPLOAD_STAGING_DOMAIN='current-domain')
     @patch('core.staging.get_staging_backend')
     def test_cleanup_scopes_remote_deletion_and_accepts_an_already_removed_object(self, get_backend):

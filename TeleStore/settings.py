@@ -206,6 +206,10 @@ TELEGRAM_DOWNLOAD_START_TIMEOUT = config('TELEGRAM_DOWNLOAD_START_TIMEOUT', defa
 TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS = config('TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS', default=120, cast=int)
 if TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS <= 0:
     raise ValueError('TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_SECONDS must be positive')
+FILE_UPLOAD_HANDLERS = [
+    'django.core.files.uploadhandler.MemoryFileUploadHandler',
+    'files.upload_handlers.DiskCapacityUploadHandler',
+]
 UPLOAD_STAGING_DIR = config('UPLOAD_STAGING_DIR', default=os.path.join(BASE_DIR, 'upload_staging'))
 UPLOAD_PENDING_STUCK_SECONDS = config('UPLOAD_PENDING_STUCK_SECONDS', default=300, cast=int)
 UPLOAD_STAGING_BACKEND = config('UPLOAD_STAGING_BACKEND', default='filesystem')

@@ -1,6 +1,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import errno
 
 from botocore.exceptions import ClientError, EndpointConnectionError
 
@@ -10,6 +12,7 @@ from django.test import override_settings
 from core.staging import (
     FilesystemStagingBackend,
     S3StagingBackend,
+    StagingCapacityError,
     StagingConfigurationError,
     StagingIntegrityError,
     StagingError,
@@ -56,6 +59,20 @@ class FilesystemStagingBackendTests(SimpleTestCase):
         self.assertTrue(self.root.is_dir())
         self.assertEqual(list(self.root.iterdir()), [])
 
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_write_preserves_disk_reserve_and_removes_partial_content(self):
+        free_space = [SimpleNamespace(free=15), SimpleNamespace(free=13)]
+        with patch('core.staging.shutil.disk_usage', side_effect=free_space):
+            with self.assertRaises(StagingCapacityError):
+                self.backend.write([b'hello', b'next'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_disk_full_during_flush_is_recoverable_and_removes_partial_content(self):
+        with patch('core.staging.os.fsync', side_effect=OSError(errno.ENOSPC, 'full')):
+            with self.assertRaises(StagingCapacityError):
+                self.backend.write([b'hello'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_verify_detects_changed_staged_content(self):
         staged = self.backend.write([b'unchanged'])
         staged.path.write_bytes(b'changed!!')
@@ -93,6 +110,49 @@ class FilesystemStagingBackendTests(SimpleTestCase):
 
 
 class S3StagingBackendTests(SimpleTestCase):
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_spool_checks_all_buffered_bytes_before_rolling_to_disk(self):
+        client = Mock()
+        backend = S3StagingBackend(bucket='private-staging', client=client)
+        with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=2 * 1024**2 + 10)):
+            with self.assertRaises(StagingCapacityError):
+                backend.write([b'x' * (4 * 1024**2), b'y'])
+        client.put_object.assert_not_called()
+
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_spool_rechecks_disk_capacity_after_rolling(self):
+        client = Mock()
+        backend = S3StagingBackend(bucket='private-staging', client=client)
+        free_space = [SimpleNamespace(free=5 * 1024**2 + 10), SimpleNamespace(free=13)]
+        with patch('core.staging.shutil.disk_usage', side_effect=free_space):
+            with self.assertRaises(StagingCapacityError):
+                backend.write([b'x' * (5 * 1024**2), b'next'])
+        client.put_object.assert_not_called()
+
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_scratch_enforces_disk_floor_during_transfer_and_cleans_partial(self):
+        class ObjectBackend:
+            def read(self, staged):
+                yield b'hello'
+                yield b'next'
+
+        with TemporaryDirectory() as scratch, self.settings(UPLOAD_SCRATCH_DIR=scratch):
+            free_space = [SimpleNamespace(free=15), SimpleNamespace(free=13)]
+            with patch('core.staging.shutil.disk_usage', side_effect=free_space):
+                with self.assertRaises(StagingCapacityError):
+                    materialize_for_transfer(ObjectBackend(), 'object-key')
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+
+    @override_settings(UPLOAD_DISK_MIN_FREE_BYTES=10)
+    def test_scratch_rejects_known_size_before_reading_object_storage(self):
+        backend = Mock()
+        with TemporaryDirectory() as scratch, self.settings(UPLOAD_SCRATCH_DIR=scratch):
+            with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=13)):
+                with self.assertRaises(StagingCapacityError):
+                    materialize_for_transfer(backend, 'object-key', expected_size=4)
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+        backend.read.assert_not_called()
+
     def test_reads_distinguish_outages_missing_keys_and_denied_access(self):
         client = Mock()
         backend = S3StagingBackend(bucket='private-staging', client=client)
