@@ -1,10 +1,13 @@
 import json
 from contextlib import closing
+from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 from time import monotonic, sleep
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import DisallowedHost
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection
@@ -14,6 +17,7 @@ from django.utils import timezone
 
 from core.features import enabled
 from core.models import User
+from core.staging import StagingNotFoundError, get_staging_backend
 from operations.models import WorkerHeartbeat
 from operations.tasks import heartbeat_queues
 
@@ -38,6 +42,8 @@ class Command(BaseCommand):
             problems.append('Set FEATURE_SIGNUP=False and FEATURE_GOOGLE_LOGIN=False.')
         if settings.UPLOAD_DIRECT_ENABLED:
             problems.append('Set UPLOAD_DIRECT_ENABLED=False.')
+        if settings.CACHES['default']['BACKEND'] != 'django.core.cache.backends.redis.RedisCache':
+            problems.append('Configure a shared Redis cache using CACHE_URL.')
         if problems:
             raise CommandError('\n'.join(problems))
 
@@ -49,11 +55,48 @@ class Command(BaseCommand):
                 raise CommandError('The launch database already contains user accounts.')
         except DatabaseError:
             raise CommandError('Could not verify the launch database. Check its connection and migration status.') from None
+        self.check_shared_cache()
+        self.check_staging()
         if options['origin'] is not None:
             self.check_public_probes(options['origin'])
         if options['workers']:
             self.check_worker_queues()
         self.stdout.write(self.style.SUCCESS('Migrated PostgreSQL verified with zero user accounts and closed registration.'))
+
+    def check_shared_cache(self):
+        key = f'telestore:launch-cache:{uuid4().hex}'
+        try:
+            if not cache.add(key, 1, timeout=30) or cache.incr(key) != 2 or cache.get(key) != 2:
+                raise CommandError('The shared Redis cache did not retain the expected counter.')
+            cache.delete(key)
+        except CommandError:
+            raise
+        except Exception:
+            raise CommandError('Could not verify the shared Redis cache. Check CACHE_URL and service access.') from None
+        self.stdout.write(self.style.SUCCESS('Shared Redis cache and atomic rate-limit counter verified.'))
+
+    def check_staging(self):
+        payload = b'TeleStore initial staging readiness probe.'
+        try:
+            backend = get_staging_backend()
+            staged = backend.write([payload])
+        except Exception:
+            raise CommandError('Could not write the launch staging probe. Check staging configuration and capacity.') from None
+        try:
+            backend.verify(staged, expected_size=len(payload), expected_sha256=sha256(payload).hexdigest())
+        except Exception:
+            raise CommandError('Could not verify the launch staging probe.') from None
+        finally:
+            try:
+                backend.delete(staged)
+                backend.stat(staged)
+            except StagingNotFoundError:
+                pass
+            except Exception:
+                raise CommandError('Could not remove the launch staging probe. Check staging delete access.') from None
+            else:
+                raise CommandError('The launch staging probe remained readable after deletion.')
+        self.stdout.write(self.style.SUCCESS('Upload staging write, integrity verification and cleanup verified.'))
 
     def check_worker_queues(self):
         queues = heartbeat_queues()

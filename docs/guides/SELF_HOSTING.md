@@ -83,7 +83,7 @@ python manage.py check_empty_launch
 python manage.py sync_bot_from_env
 ```
 
-The last command registers the configured bot(s), calling Telegram when needed. Run `check_empty_launch` before the first deployment while customer onboarding is paused. It verifies PostgreSQL, applied migrations, zero user accounts, closed password and Google registration, HTTPS settings, secure session and CSRF cookies, and staged uploads. Use it before adding any operator accounts. Run `createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
+The last command registers the configured bot(s), calling Telegram when needed. Run `check_empty_launch` before the first deployment while customer onboarding is paused. It verifies PostgreSQL, applied migrations, zero user accounts, closed password and Google registration, HTTPS settings, secure session and CSRF cookies, disabled direct uploads, and a shared Redis cache that supports atomic rate-limit counters. It also writes, verifies and removes a small synthetic object in the configured staging backend. Set `CACHE_URL` in production before running it. Use it before adding any operator accounts. Run `createsuperuser` when an operator needs access to `/owner/`. Normal storage accounts register through `/auth/signup/`, which assigns or provisions their room and channel. Provision Telegram access before testing signup.
 
 For a fork/public site, copy frontend/.env.example to frontend/.env.local and set VITE_REPOSITORY_URL before building. VITE_ values are public build configuration; never put server credentials there.
 
@@ -129,7 +129,7 @@ Upload completion copies and hashes the staged bytes before acknowledging the jo
 
 Large multipart uploads use Django's temporary directory (typically `/tmp`) while TeleStore writes its staging copy. Budget space for one full copy per concurrent multipart request on the web temporary volume, plus the staging copies and existing retained files. If both directories share a filesystem, budget for both copies there. Two concurrent 2 GiB uploads used roughly 4 GiB in each location on the reference stack. Set `TMPDIR` in the web process environment to use another writable temporary volume. TeleStore checks `UPLOAD_DISK_MIN_FREE_BYTES` while growing the local copies, but simultaneous filesystem writers still require headroom. Size any proxy body spool separately if your proxy buffers uploads.
 
-The [nginx example](../../deploy/nginx.conf.example) routes the built assets through WhiteNoise and sets separate body limits for multipart uploads and resumable chunks. Match the chunk limit to your deployment, replace the hostname and certificate paths, and run `nginx -t` before reloading. The example assumes nginx is the public edge. Set `PASSWORD_RESET_TRUSTED_PROXIES` to the address Django sees for nginx, such as `127.0.0.1` for the loopback upstream in the example. If a load balancer sits in front of nginx, configure trusted client address attribution for that topology. [nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+The [nginx example](../../deploy/nginx.conf.example) routes the built assets through WhiteNoise and sets separate body limits for multipart uploads and resumable chunks. Match the multipart limit to your deployment's file limit plus form overhead and the chunk limit to its resumable chunk size. Replace the hostname and certificate paths, and run `nginx -t` before reloading. The example assumes nginx is the public edge. Set `PASSWORD_RESET_TRUSTED_PROXIES` to the address Django sees for nginx, such as `127.0.0.1` for the loopback upstream in the example. If a load balancer sits in front of nginx, configure trusted client address attribution for that topology. [nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ## Container image
 
@@ -186,6 +186,7 @@ Back up the database/configuration and record the current release. Build assets,
 | Symptom | First check |
 |---|---|
 | Upload received but never stored | Both workers, Beat, queue names, dispatch/job state and shared staging access |
+| HTTP 507 during upload | Free space on web temporary/staging volumes and `UPLOAD_DISK_MIN_FREE_BYTES`. Retry using the existing browser receipt or SDK request key. |
 | Session busy / SQLite lock | Duplicate processes using one Telegram session directory |
 | Signup cannot provision storage | Dedicated account authorization, channel permissions/capacity and bot registration |
 | CSRF403 after changing host | Exact HTTPS CSRF_TRUSTED_ORIGINS, allowed host, cookies and proxy scheme |

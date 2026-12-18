@@ -344,7 +344,11 @@ export async function uploadResumableFileWithProgress<T = unknown>(
   };
   const recovered = existingJob(receipt);
   if (recovered) return recovered;
-  if (receipt.status === 'finalizing' || receipt.status === 'completed') {
+  // A fully received finalizing receipt can safely repeat the server's idempotent completion.
+  if (
+    receipt.status === 'completed' ||
+    (receipt.status === 'finalizing' && receipt.offset !== file.size)
+  ) {
     throw new Error('Storage confirmation is still in progress. Retry checks the existing upload.');
   }
   let offset = receipt.offset;
@@ -429,6 +433,7 @@ export async function uploadResumableFileWithProgress<T = unknown>(
     validateReceipt(confirmed, file.size);
     const job = existingJob(confirmed);
     if (job) return job;
+    if (status === 507) throw error;
     throw new Error(
       'Unable to confirm completion. Resume checks the existing upload before continuing.'
     );

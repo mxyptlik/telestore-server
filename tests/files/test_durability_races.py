@@ -112,6 +112,8 @@ class ReceiptBoundaryTests(TestCase):
             with patch('core.staging.shutil.disk_usage', return_value=SimpleNamespace(free=13)):
                 self.assertEqual(complete_resumable_upload(request, receipt.pk).status_code, 507)
             self.assertFalse(UploadJob.objects.exists())
+            receipt.refresh_from_db()
+            self.assertEqual(receipt.status, ResumableUpload.STATUS_RECEIVING)
             self.assertEqual(path.read_bytes(), b'data')
             self.assertEqual(list(Path(staging).iterdir()), [])
 

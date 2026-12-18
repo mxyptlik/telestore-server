@@ -90,6 +90,33 @@ describe('Resumable upload safety', () => {
     expect(fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/complete/'))).toHaveLength(1);
     expect(sessionStorage.length).toBe(0);
   });
+  it('retries the same full finalizing receipt after an interrupted completion', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(receipt, 201))
+      .mockRejectedValueOnce(new TypeError('Connection closed'))
+      .mockResolvedValueOnce(head(3, 'finalizing'))
+      .mockResolvedValueOnce(head(3, 'finalizing'))
+      .mockResolvedValueOnce(json({ ...receipt, status: 'completed', offset: 3, job_id: 42, task_id: 'task-42' }, 202));
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('Unable to confirm completion');
+    await expect(uploadResumableFileWithProgress(file)).resolves.toMatchObject({ status: 'pending', task_id: 'task-42', upload_id: 42 });
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/complete/'))).toHaveLength(2);
+    expect(fetchMock.mock.calls.filter(call => String(call[0]) === '/files/upload/resumable/')).toHaveLength(1);
+    expect(patches).toBe(1);
+    expect(sessionStorage.length).toBe(0);
+  });
+  it('reports disk pressure and completes the same receipt when the user retries', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(receipt, 201))
+      .mockResolvedValueOnce(json({ error: 'Temporary upload storage is full. Retry later.' }, 507))
+      .mockResolvedValueOnce(head(3, 'receiving'))
+      .mockResolvedValueOnce(head(3, 'receiving'))
+      .mockResolvedValueOnce(json({ status: 'pending', upload_id: 9, task_id: 'task-9' }, 202));
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('Temporary upload storage is full');
+    await expect(uploadResumableFileWithProgress(file)).resolves.toMatchObject({ status: 'pending', task_id: 'task-9', upload_id: 9 });
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/complete/'))).toHaveLength(2);
+    expect(fetchMock.mock.calls.filter(call => String(call[0]) === '/files/upload/resumable/')).toHaveLength(1);
+    expect(patches).toBe(1);
+  });
   it('normalizes the repeat-completion receipt contract into a pending job', async () => {
     fetchMock.mockResolvedValueOnce(json(receipt, 201)).mockResolvedValueOnce(json({ ...receipt, status: 'completed', offset: 3, job_id: 9, task_id: 'task-9' }, 202));
     await expect(uploadResumableFileWithProgress(file)).resolves.toMatchObject({ status: 'pending', upload_id: 9, task_id: 'task-9' });

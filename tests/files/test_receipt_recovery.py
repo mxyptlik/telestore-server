@@ -121,6 +121,70 @@ class ReceiptRecoveryTests(TestCase):
         self.assertEqual(UploadJob.objects.count(), 1)
         self.assertEqual(self.client.patch(self.url, b'hello', content_type='application/offset+octet-stream', HTTP_UPLOAD_OFFSET='0').status_code, 409)
 
+    @patch('files.views.create_upload_job')
+    def test_head_recovers_unlinked_accepted_job_even_after_receipt_expiry(self, create_job):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core.tasks import cleanup_expired_resumable_uploads
+
+        job = UploadJob.objects.create(user=self.user, channel=self.channel,
+            original_filename='hello.txt', mime_type='text/plain', size_bytes=5,
+            staged_path='accepted-stage', task_id='accepted-task', idempotency_key=f'resumable:{self.receipt.pk}')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'receipt.part'
+            path.write_bytes(b'hello')
+            self.receipt.status = ResumableUpload.STATUS_FINALIZING
+            self.receipt.expires_at = timezone.now() - timedelta(hours=1)
+            self.receipt.receipt_path = str(path)
+            self.receipt.save(update_fields=['status', 'expires_at', 'receipt_path'])
+
+            response = self.client.head(self.url)
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response['Upload-Status'], 'completed')
+            self.assertEqual(response['Upload-Task-Id'], job.task_id)
+            self.receipt.refresh_from_db()
+            self.assertEqual(self.receipt.upload_job_id, job.pk)
+            self.assertEqual(cleanup_expired_resumable_uploads()['removed'], 1)
+            self.assertFalse(path.exists())
+            self.receipt.refresh_from_db()
+            self.assertEqual(self.receipt.receipt_path, '')
+            self.assertEqual(self.receipt.upload_job_id, job.pk)
+        create_job.assert_not_called()
+
+    @patch('files.views.create_upload_job')
+    def test_completion_recovers_unlinked_accepted_job_without_receipt_bytes(self, create_job):
+        job = UploadJob.objects.create(user=self.user, channel=self.channel,
+            original_filename='hello.txt', mime_type='text/plain', size_bytes=5,
+            staged_path='accepted-stage', task_id='accepted-task', idempotency_key=f'resumable:{self.receipt.pk}')
+        self.receipt.status = ResumableUpload.STATUS_EXPIRED
+        self.receipt.expires_at = timezone.now() - timedelta(hours=1)
+        self.receipt.receipt_path = ''
+        self.receipt.save(update_fields=['status', 'expires_at', 'receipt_path'])
+
+        response = self.client.post(self.url + 'complete/')
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()['job_id'], job.pk)
+        self.assertEqual(response.json()['task_id'], job.task_id)
+        self.receipt.refresh_from_db()
+        self.assertEqual(self.receipt.status, ResumableUpload.STATUS_COMPLETED)
+        create_job.assert_not_called()
+
+    def test_head_repairs_a_linked_job_with_a_stale_expired_status(self):
+        job = UploadJob.objects.create(user=self.user, channel=self.channel,
+            original_filename='hello.txt', mime_type='text/plain', size_bytes=5,
+            staged_path='accepted-stage', task_id='accepted-task')
+        self.receipt.upload_job = job
+        self.receipt.status = ResumableUpload.STATUS_EXPIRED
+        self.receipt.expires_at = timezone.now() - timedelta(hours=1)
+        self.receipt.save(update_fields=['upload_job', 'status', 'expires_at'])
+
+        response = self.client.head(self.url)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response['Upload-Status'], 'completed')
+        self.assertEqual(response['Upload-Task-Id'], job.task_id)
+        self.receipt.refresh_from_db()
+        self.assertEqual(self.receipt.status, ResumableUpload.STATUS_COMPLETED)
+
     def test_other_owner_cannot_discover_receipt_or_job_headers(self):
         self.client.force_login(self.other)
         response = self.client.head(self.url)

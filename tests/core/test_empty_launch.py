@@ -1,6 +1,8 @@
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
 from ssl import SSLCertVerificationError
+from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import Mock, call, patch
 
@@ -22,6 +24,7 @@ from operations.models import WorkerHeartbeat
     CSRF_COOKIE_SECURE=True,
     FEATURE_FLAGS={'signup': False, 'google_login': False},
     UPLOAD_DIRECT_ENABLED=False,
+    CACHES={'default': {'BACKEND': 'django.core.cache.backends.redis.RedisCache', 'LOCATION': 'redis://localhost:6379/2'}},
 )
 class EmptyLaunchTests(TestCase):
     def test_open_registration_and_direct_uploads_fail_preflight(self):
@@ -36,16 +39,23 @@ class EmptyLaunchTests(TestCase):
             with self.assertRaisesMessage(CommandError, 'Enable secure session and CSRF cookies.'):
                 call_command('check_empty_launch')
 
+    def test_process_local_cache_fails_production_preflight(self):
+        with self.settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}):
+            with self.assertRaisesMessage(CommandError, 'Configure a shared Redis cache using CACHE_URL.'):
+                call_command('check_empty_launch')
+
     @skipUnless(connection.vendor == 'sqlite', 'Requires SQLite')
     def test_local_sqlite_cannot_pass_as_hosted_postgresql(self):
         with self.assertRaisesMessage(CommandError, 'Configure PostgreSQL as the default database.'):
             call_command('check_empty_launch')
 
     @skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL')
-    def test_migrated_empty_database_passes_then_refuses_existing_accounts(self):
+    @patch.object(Command, 'check_shared_cache')
+    def test_migrated_empty_database_passes_then_refuses_existing_accounts(self, check_cache):
         output = StringIO()
         call_command('check_empty_launch', stdout=output)
         self.assertIn('zero user accounts', output.getvalue())
+        check_cache.assert_called_once()
         with self.assertRaisesMessage(CommandError, 'Supply an HTTPS origin'):
             call_command('check_empty_launch', origin='')
 
@@ -60,6 +70,65 @@ class EmptyLaunchTests(TestCase):
                    return_value=[('pending', False)]):
             with self.assertRaisesMessage(CommandError, 'Apply the pending migrations'):
                 call_command('check_empty_launch')
+
+
+@patch('core.management.commands.check_empty_launch.cache')
+class SharedCacheTests(SimpleTestCase):
+    def test_round_trip_checks_atomic_increment_and_cleans_the_probe(self, cache):
+        cache.add.return_value = True
+        cache.incr.return_value = 2
+        cache.get.return_value = 2
+        Command(stdout=StringIO()).check_shared_cache()
+        key = cache.add.call_args.args[0]
+        cache.add.assert_called_once_with(key, 1, timeout=30)
+        cache.incr.assert_called_once_with(key)
+        cache.get.assert_called_once_with(key)
+        cache.delete.assert_called_once_with(key)
+
+    def test_inconsistent_counter_fails_preflight(self, cache):
+        cache.add.return_value = True
+        cache.incr.return_value = 3
+        with self.assertRaisesMessage(CommandError, 'did not retain the expected counter'):
+            Command().check_shared_cache()
+
+    def test_cache_failure_reports_safe_error_without_connection_details(self, cache):
+        cache.add.side_effect = OSError('redis://synthetic:private-fixture@cache.example.test')
+        with self.assertRaises(CommandError) as error:
+            Command().check_shared_cache()
+        self.assertIn('Check CACHE_URL', str(error.exception))
+        self.assertNotIn('private-fixture', str(error.exception))
+
+
+class StagingPreflightTests(SimpleTestCase):
+    def test_filesystem_staging_round_trip_leaves_no_probe(self):
+        with TemporaryDirectory() as directory, self.settings(UPLOAD_STAGING_BACKEND='filesystem', UPLOAD_STAGING_DIR=directory):
+            output = StringIO()
+            Command(stdout=output).check_staging()
+            self.assertIn('integrity verification and cleanup verified', output.getvalue())
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    @patch('core.management.commands.check_empty_launch.get_staging_backend')
+    def test_failed_verification_still_deletes_probe(self, get_backend):
+        from core.staging import StagingNotFoundError
+
+        backend = get_backend.return_value
+        backend.verify.side_effect = OSError('synthetic verification failure')
+        backend.stat.side_effect = StagingNotFoundError('removed')
+        with self.assertRaisesMessage(CommandError, 'Could not verify the launch staging probe.'):
+            Command().check_staging()
+        backend.delete.assert_called_once_with(backend.write.return_value)
+
+    @patch('core.management.commands.check_empty_launch.get_staging_backend')
+    def test_failed_cleanup_refuses_to_pass_the_staging_probe(self, get_backend):
+        backend = get_backend.return_value
+        backend.delete.side_effect = OSError('synthetic cleanup failure')
+        with self.assertRaisesMessage(CommandError, 'Could not remove the launch staging probe.'):
+            Command().check_staging()
+
+    @patch('core.management.commands.check_empty_launch.get_staging_backend')
+    def test_probe_must_be_absent_after_deletion(self, get_backend):
+        with self.assertRaisesMessage(CommandError, 'remained readable after deletion'):
+            Command().check_staging()
 
 
 @patch('core.management.commands.check_empty_launch.HTTPSConnection')

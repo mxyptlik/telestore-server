@@ -982,6 +982,27 @@ def _resumable_payload(upload):
     }
 
 
+def _recover_accepted_resumable_job(upload):
+    if upload.upload_job_id:
+        if upload.status != ResumableUpload.STATUS_COMPLETED:
+            ResumableUpload.objects.filter(pk=upload.pk, upload_job_id=upload.upload_job_id).update(
+                status=ResumableUpload.STATUS_COMPLETED, updated_at=timezone.now(),
+            )
+            upload.status = ResumableUpload.STATUS_COMPLETED
+        return
+    job = UploadJob.objects.filter(user_id=upload.user_id, idempotency_key=f'resumable:{upload.pk}').first()
+    if job is None:
+        return
+    updated = ResumableUpload.objects.filter(pk=upload.pk, upload_job__isnull=True).update(
+        upload_job=job, status=ResumableUpload.STATUS_COMPLETED, updated_at=timezone.now(),
+    )
+    if updated:
+        upload.upload_job = job
+        upload.status = ResumableUpload.STATUS_COMPLETED
+    else:
+        upload.refresh_from_db()
+
+
 @login_required
 @require_http_methods(['POST'])
 def create_resumable_upload(request):
@@ -1042,11 +1063,20 @@ def resumable_upload_chunk(request, upload_id):
         upload = ResumableUpload.objects.select_related('upload_job').get(pk=upload_id, user=request.user)
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    if request.method == 'HEAD' or upload.status != ResumableUpload.STATUS_RECEIVING:
+        _recover_accepted_resumable_job(upload)
     # A completed receipt remains a pointer to its durable job after byte TTL.
     if not upload.upload_job_id and (upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED):
-        upload.status = ResumableUpload.STATUS_EXPIRED
-        upload.save(update_fields=['status', 'updated_at'])
-        return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+        updated = ResumableUpload.objects.filter(pk=upload_id, upload_job__isnull=True).update(
+            status=ResumableUpload.STATUS_EXPIRED, updated_at=timezone.now(),
+        )
+        if updated:
+            upload.status = ResumableUpload.STATUS_EXPIRED
+            _recover_accepted_resumable_job(upload)
+        else:
+            upload.refresh_from_db()
+        if not upload.upload_job_id:
+            return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
     if request.method == 'HEAD':
         response = HttpResponse(status=204)
         response['Upload-Offset'] = str(upload.received_size_bytes)
@@ -1102,6 +1132,7 @@ def complete_resumable_upload(request, upload_id):
     try:
         with transaction.atomic():
             upload = ResumableUpload.objects.select_for_update().get(pk=upload_id, user=request.user)
+            _recover_accepted_resumable_job(upload)
             if upload.upload_job_id:
                 return JsonResponse(_resumable_payload(upload), status=202)
             if upload.expires_at <= timezone.now() or upload.received_size_bytes != upload.expected_size_bytes:
@@ -1154,6 +1185,9 @@ def complete_resumable_upload(request, upload_id):
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
     except UploadAdmissionRejected as exc:
+        ResumableUpload.objects.filter(
+            pk=upload_id, user=request.user, upload_job__isnull=True, status=ResumableUpload.STATUS_FINALIZING,
+        ).update(status=ResumableUpload.STATUS_RECEIVING, updated_at=timezone.now())
         return exc.response()
     except Exception:
         logger.exception('Unable to finalize resumable upload id=%s', upload_id)
