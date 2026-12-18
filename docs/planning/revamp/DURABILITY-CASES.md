@@ -16,7 +16,7 @@ This matrix contains 200 individually executable cases, including 75 edge cases.
 | Owner console, feature gates, metrics and alerts | Enforce owner scope and expose recorded state | Ordinary users see no platform data. Retries and duplicate delivery do not inflate observed events. |
 | Python SDK and browser recovery | Follow server status, IDs and transfer contracts | Accepted uploads remain discoverable after interruptions. Credentials do not move across origins. |
 
-The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actual bytes on a smaller scale. PostgreSQL concurrency tests use two simultaneous connections and assert both the response and persisted state.
+The matrix's 2 GiB case covers receipt admission metadata. Its bounded-chunk cases verify actual bytes on a smaller scale. PostgreSQL concurrency cases use two simultaneous connections and assert both the response and persisted state. The [packaged stress drill](#packaged-stress-drill) covers full-size byte transfers separately.
 
 ## Case checklist
 
@@ -238,7 +238,14 @@ The 2 GiB test covers receipt admission metadata. Bounded-chunk tests cover actu
 - Password and Google account creation now disclose that uploaded files are stored in Telegram channels. The self-hosting guide explains the operator's storage and retention disclosures. The unused URL-to-Telegram upload helper was removed after checking that the server and SDK had no callers.
 - New uploads now default to a 2,000 MiB limit across both multipart routes and resumable receipt creation. The standard Telegram configuration gives 4,000 parts at up to 512 KiB each. The browser checks the deployment limit before reading the file. Deployments can opt into the 2 GiB application ceiling after verifying the configured transport. [Telegram upload parts](https://core.telegram.org/api/files) · [Telegram client configuration](https://core.telegram.org/api/config)
 
-Run the matrix from the application root on a disposable PostgreSQL instance by setting `TELESTORE_TEST_POSTGRES_URL` and passing the executable test IDs to pytest.
+Set `TELESTORE_TEST_POSTGRES_URL` to a disposable PostgreSQL instance. From the application root, run the IDs in this table with PowerShell 7:
+
+```powershell
+$cases = Get-Content docs/planning/revamp/DURABILITY-CASES.md |
+    Where-Object { $_ -match '^\| DUR-\d{3} \|' } |
+    ForEach-Object { [regex]::Match($_, '`([^`]+)`').Groups[1].Value }
+python -m pytest -q @cases
+```
 
 ## Live Telegram staging
 
@@ -260,6 +267,8 @@ A separate read-only check against live Telegram confirmed that the staging acco
 
 - Submitted 256 real 8 MiB chunks, finalized the exact 2 GiB file, downloaded all 2,147,483,648 bytes and matched SHA-256. An additional byte was rejected at admission. The simulator drill exercised the application ceiling. A full-size transfer through Telegram and the production reverse proxy remains unverified.
 - A separate rehearsal rebuilt server revision `72b8d08feab6400642dc53dddc747eb57d46758e` and installed the public SDK 0.2.1 wheel. Through nginx over trusted HTTPS, the SDK submitted exactly 2,147,483,648 bytes in a multipart request accepted in 111.4 seconds. Looking up the request key returned the same task. The SDK streamed the download to disk in 100.3 seconds and matched SHA-256. The SDK rejected a one-byte-larger file locally. The database held one upload job and the simulator recorded one send. This isolated stack opted into the 2 GiB application ceiling and used a simulated provider.
+- A concurrent rehearsal rebuilt `7dc5cf9ecde63f02588238cf81d6a1fcbe299787` and used the same public SDK wheel. Two synthetic users uploaded distinct 2,147,483,648-byte files through nginx over trusted HTTPS. Two synthetic bots carried the jobs on the same channel. In the first run, the requests were accepted in 382.3 and 383.8 seconds, and each request key returned its own job. Both staged hashes matched at the simulator before either provider acknowledgment was released. Temporary upload files and staging each used about 4 GiB. A cross-owner key lookup returned HTTP 404. The first run's download phase stopped because the harness expected `UploadError` for the 404, which the SDK reports as `FileNotFoundError`.
+- The corrected concurrent rehearsal hit the SDK's 300-second HTTP read timeout awaiting an upload response. The SDK raised `UploadError` with advice to reuse the original request key. The end-to-end concurrent download check remained open after this attempt.
 - Closed 64 downloads after 4 KiB, with up to four requests active at once. Telemetry recorded one completed full download, 64 aborts and zero failures. Gunicorn had five threads before, during and after the drill. The receipt and staging directories drained to zero bytes. Aggregate Gunicorn RSS from the cold run was approximately 350 MiB before, 467 MiB at peak and 430 MiB after. Three further batches of 64 cancellations left the thread count at five. Warmed proportional set size moved from 377,959 KiB to 379,426 KiB in this short run.
 - Stopped the Celery worker with SIGKILL after the simulator persisted a synthetic file and before it returned a receipt. Lease expiry fenced the worker and released capacity. The staged object remained on disk, the job entered staff review with retry disabled, and idempotent replay returned the original job. The simulator saw one send for the interrupted file. The replacement worker completed a separate upload.
 - The Procfile now uses the same 600-second Gunicorn timeout as the Docker entry point. Large completions copy and hash bytes before responding. The target proxy timeout and Gunicorn concurrency need validation at deployment.
