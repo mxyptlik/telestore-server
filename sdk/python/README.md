@@ -142,6 +142,13 @@ The SDK suite uses mocked HTTP and needs no Telegram account, Redis or running b
 
 Public imports and flat client methods remain compatible; no MCP server or resource-namespace redesign is included. Please follow the [SDK contribution workflow](CONTRIBUTING.md) when proposing API changes.
 
+## Project credits and maintainers
+
+- [mxyptlik](https://github.com/mxyptlik) conceived TeleStore and developed the initial foundation into its current product.
+- [Bayode (TSavage101)](https://github.com/TSavage101) wrote the initial Django implementation.
+
+Both maintain the project and review community contributions.
+
 ## License
 
 [MIT](LICENSE). The SDK uses the same licence as the project.

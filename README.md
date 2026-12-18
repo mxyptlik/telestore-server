@@ -143,6 +143,13 @@ The root Python suite uses isolated test settings and blocks external network co
 
 Bug reports, documentation improvements and focused pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, test conventions and review expectations. Use this repository's [issue tracker](https://github.com/mxyptlik/telestore-server/issues); never include credentials, session files or customer content in reports.
 
+## Project credits and maintainers
+
+- [mxyptlik](https://github.com/mxyptlik) conceived TeleStore and developed the initial foundation into its current product.
+- [Bayode (TSavage101)](https://github.com/TSavage101) wrote the initial Django implementation.
+
+Both maintain the project and review community contributions.
+
 ## License
 
 [MIT](LICENSE). Bundled Geist fonts retain their separate [SIL Open Font Licences](frontend/public/fonts/README.md). Dependencies retain their respective licences. TeleStore is an independent project and is not affiliated with Telegram.
