@@ -49,20 +49,31 @@ state and has one owner process.
 
 API uploads return HTTP 202 with a task ID by default, including small files. Pass a UUID in the `Idempotency-Key` header to recover the same job by resending the same filename and bytes with the creating API key. The Python SDK supplies this header and waits for the result from its synchronous `upload()` method. If the request is interrupted, reuse the exception’s `idempotency_key` with the same input.
 
+For hosted gateways with a request-body deadline, use SDK 0.2.2's `upload_resumable()` or `upload_resumable_async()`. Persist the request UUID before submitting the same seekable file, and use smaller chunks for slow connections. The API uses the same creating key and request UUID for initial receipt creation and durable job recovery:
+
+| Request | Contract |
+| --- | --- |
+| `POST /files/upload/api/resumable/` | Supply `X-API-Key`, a UUID `Idempotency-Key`, and JSON fields `filename`, `size_bytes`, `mime_type` and `sha256` (full source digest). Returns HTTP 201, or HTTP 200 for the same receipt/job. |
+| `HEAD /files/upload/api/resumable/{upload_id}/` | Returns HTTP 204 with `Upload-Offset`, `Upload-Length`, `Upload-Status`, `Upload-Chunk-Max-Bytes`, `Upload-SHA256`, and task/job IDs when accepted. |
+| `PATCH /files/upload/api/resumable/{upload_id}/` | Supply `Upload-Offset` and a bounded binary body of type `application/offset+octet-stream`. An offset conflict returns HTTP 409 with the authoritative receipt position. |
+| `POST /files/upload/api/resumable/{upload_id}/complete/` | Verifies exact size and SHA-256, then returns HTTP 202 with the durable job identity. A completed receipt returns the same job. |
+
+Receipts are isolated by the creating API key, including keys owned by the same account. Reusing a UUID with a different file identity returns an idempotency conflict. A checksum failure resets the unaccepted receipt to offset zero without creating a send. An expired receipt returns HTTP 410 and cannot silently allocate another receipt with the same UUID. Check the accepted request status before intentionally starting a new upload. Browser receipts continue to require the owning session and CSRF protection.
+
 | Setting | Default | What it controls | Change it when |
 | --- | ---: | --- | --- |
 | `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Upper bound for new files. The effective limit also considers both active byte budgets and the per-file scratch limit for S3. The browser reads the effective limit from the session response. | Raise only after checking the configured Telegram transports. The client ceiling is 2 GiB. |
 | `UPLOAD_STAGING_BACKEND` | `filesystem` | Durable upload handoff backend: `filesystem` or `s3`. | Use `s3` before web and workers run on separate machines. |
 | `UPLOAD_STAGING_DIR` | `upload_staging` | Local authoritative staging directory. | Move it to a durable mounted disk. |
 | `UPLOAD_SCRATCH_DIR` | `upload_scratch` | Temporary worker-local copy when an object-store source needs a path. | Put it on a writable local disk. |
-| `UPLOAD_STAGING_MAX_BYTES` | configured in `.env.example` | Maximum retained bytes in accepted staging records across the deployment. | Leave disk headroom for incoming requests and partial browser receipts, which are outside this count. |
+| `UPLOAD_STAGING_MAX_BYTES` | configured in `.env.example` | Maximum retained bytes in accepted staging records across the deployment. | Leave disk headroom for incoming requests and partial receipts, which are outside this count. |
 | `UPLOAD_SCRATCH_MAX_BYTES` | configured in `.env.example` | Maximum size of one temporary materialized S3 upload. | Leave disk headroom for all workers' concurrent copies. |
-| `UPLOAD_DISK_MIN_FREE_BYTES` | configured in `.env.example` | Free-disk floor checked as multipart parser files, browser receipts, filesystem staging, direct upload temporary files, S3 disk spools and worker scratch files grow. | Reserve space for OS logs and recovery, and allow headroom for concurrent writers. |
+| `UPLOAD_DISK_MIN_FREE_BYTES` | configured in `.env.example` | Free-disk floor checked as multipart parser files, resumable receipts, filesystem staging, direct upload temporary files, S3 disk spools and worker scratch files grow. | Reserve space for OS logs and recovery, and allow headroom for concurrent writers. |
 | `UPLOAD_DIRECT_ENABLED` | `False` | Enables explicit API `?direct=true` small-file relay. | Enable only for measured small uploads; it has no durable retry bytes. |
 | `UPLOAD_DIRECT_MAX_BYTES` | 5 MiB | Ceiling for explicit direct mode. | Keep modest so web requests do not become long transfers. |
-| `UPLOAD_RESUMABLE_DIR` | `upload_resumable` | Private partial browser receipt directory. | Put it on a durable shared mount if web processes are separate. |
-| `UPLOAD_RESUMABLE_CHUNK_MAX_BYTES` | 16 MiB | Largest accepted browser chunk. | Lower for constrained proxies; raise only after memory/network tests. |
-| `UPLOAD_RESUMABLE_TTL_SECONDS` | 24 hours | Retention of abandoned browser receipts. | Balance user resume time against temporary disk use. |
+| `UPLOAD_RESUMABLE_DIR` | `upload_resumable` | Private partial browser and API-key receipt directory. | Put it on a durable shared mount if web processes are separate. |
+| `UPLOAD_RESUMABLE_CHUNK_MAX_BYTES` | 16 MiB | Largest accepted browser or API chunk. | Lower for constrained proxies; raise only after memory/network tests. |
+| `UPLOAD_RESUMABLE_TTL_SECONDS` | 24 hours | Retention of abandoned browser and API receipts. | Balance user resume time against temporary disk use. |
 | `BOT_UPLOAD_MAX_SIZE` | 20 MiB | Boundary for bot versus Telethon uploads. | Raise only after selecting/validating a Local Bot API gateway or Telegram limits. |
 | `TELEGRAM_BOT_API_BASE_URL` | hosted API | Bot API endpoint. | Set a private local gateway URL only after gateway deployment. |
 | `TELEGRAM_LOCAL_BOT_API_USE_FILE_URI` | `False` | Pass local paths to Local Bot API instead of uploading bytes again. | Requires gateway and worker to share the exact private path. |

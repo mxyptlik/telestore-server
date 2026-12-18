@@ -61,6 +61,8 @@ ROUTE_FEATURES = {
     'upload_file': 'api_uploads', 'upload_file_session': 'dashboard_uploads',
     'create_resumable_upload': 'dashboard_uploads', 'resumable_upload_chunk': 'dashboard_uploads',
     'complete_resumable_upload': 'dashboard_uploads', 'file_library': 'file_listing',
+    'api_create_resumable_upload': 'api_uploads', 'api_resumable_upload_chunk': 'api_uploads',
+    'api_complete_resumable_upload': 'api_uploads',
     'retry_upload': 'upload_retry', 'list_files': 'file_listing',
     'uploaded_files_page_json': 'file_listing', 'view_file': 'file_view',
     'download_file': 'file_download', 'delete_file_api': 'file_deletion',

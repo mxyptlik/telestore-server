@@ -396,6 +396,8 @@ class ResumableUpload(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='resumable_uploads')
     api_key = models.ForeignKey(APIKey, on_delete=models.SET_NULL, null=True, blank=True, related_name='resumable_uploads')
+    request_key = models.UUIDField(null=True, blank=True)
+    expected_sha256 = models.CharField(max_length=64, blank=True, default='')
     channel = models.ForeignKey(TelegramChannel, on_delete=models.PROTECT, related_name='resumable_uploads')
     original_filename = models.CharField(max_length=255)
     mime_type = models.CharField(max_length=100)
@@ -410,6 +412,8 @@ class ResumableUpload(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=['user', 'status', 'expires_at'], name='resumable_user_status_idx')]
+        constraints = [models.UniqueConstraint(fields=['user', 'request_key'],
+            condition=models.Q(request_key__isnull=False), name='resumable_user_request_key_unique')]
 
 
 class StagedObject(models.Model):

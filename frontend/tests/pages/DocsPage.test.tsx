@@ -53,8 +53,14 @@ describe('public SDK documentation', () => {
   it('shows the hash-pinned wheel for the current Python SDK release', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=installation']}><DocsPage /></MemoryRouter>);
 
-    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl#sha256=ac48219b77605602c76576e20645a07e09dbbfc82dea10d07f5b957942daec5c"')).toBeVisible();
+    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl#sha256=63240cf10508c20800e2034935a9d896d626f56a8ab65b596cabf1db24eedf4d"')).toBeVisible();
     expect(screen.queryByText('python -m pip install telestore')).not.toBeInTheDocument();
+  });
+  it('documents the resumable SDK upload and its original request key', () => {
+    render(<MemoryRouter initialEntries={['/docs/?topic=upload']}><DocsPage /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: 'Resume a large or interrupted upload' })).toBeVisible();
+    expect(screen.getByText(/client\.upload_resumable_async/)).toBeVisible();
+    expect(screen.getByText(/same API key and request UUID/)).toBeVisible();
   });
   it('links contribution instructions to issues and pull requests', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=contributing']}><DocsPage /></MemoryRouter>);

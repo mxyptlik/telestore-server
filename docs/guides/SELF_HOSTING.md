@@ -22,6 +22,8 @@ You need a Telegram application API ID/hash, a dedicated Telegram user account a
 
 Start on one host or use a shared private filesystem for staging. For hosts that cannot share staging paths, configure the existing S3-compatible staging mode; see [upload configuration](UPLOAD_CONFIGURATION_GUIDE.md). The optional Local Bot API gateway is separate software and deployment; hosted Bot API is the default.
 
+For a platform that attaches its persistent volume to one application service, use the [single-host Railway deployment configuration](RAILWAY.md).
+
 ## Get a checkout
 
 Clone [mxyptlik/telestore-server](https://github.com/mxyptlik/telestore-server), or your fork. Run the following commands from the new checkout:

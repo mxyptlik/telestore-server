@@ -31,6 +31,7 @@ from .exceptions import (
     FileSizeError,
     ServerError,
     UploadError,
+    TeleStoreError,
 )
 from .models import UploadedFile
 from .utils import detect_mime_type, get_file_size
@@ -40,6 +41,8 @@ _MAX_FILE_SIZE: int = 2 * 1024 ** 3
 
 # Chunk size used when streaming download responses.
 _DOWNLOAD_CHUNK_SIZE: int = 8192
+_RESUMABLE_CHUNK_SIZE = 8 * 1024 ** 2
+_RESUMABLE_ATTEMPTS = 3
 
 
 def _origin(url):
@@ -354,6 +357,252 @@ class TeleStoreClient:
             source, filename, asynchronous=True, idempotency_key=idempotency_key,
         )
         return cast(Dict[str, Any], payload)
+
+    def _post_resumable_upload(self, source, filename, idempotency_key, chunk_size):
+        """Submit bounded chunks against one durable server receipt."""
+        try:
+            key = str(uuid4() if idempotency_key is None else UUID(idempotency_key))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise UploadError('The upload key must be a UUID string.') from exc
+        if type(chunk_size) is not int or not 1 <= chunk_size <= _RESUMABLE_CHUNK_SIZE:
+            raise ValueError('chunk_size must be an integer between 1 byte and 8 MiB.')
+        size = get_file_size(source)
+        if not 0 < size <= _MAX_FILE_SIZE:
+            raise FileSizeError('Choose a file between 1 byte and 2 GiB.')
+        endpoint = f'{self.base_url}/files/upload/api/resumable/'
+
+        def fail(message):
+            return UploadError(message, idempotency_key=key)
+
+        def checked_response(response):
+            try:
+                self._raise_for_response(response, UploadError)
+                return response.json()
+            except ValueError as exc:
+                raise fail('Invalid resumable upload response.') from exc
+            except TeleStoreError as exc:
+                exc.idempotency_key = key
+                raise
+
+        def integer(value):
+            if type(value) is int:
+                return value
+            if isinstance(value, str) and value.isascii() and value.isdecimal():
+                return int(value)
+            raise ValueError('Expected an integer.')
+
+        def receipt(value, receipt_id=None):
+            try:
+                if not isinstance(value, dict) or not isinstance(value['upload_id'], str):
+                    raise ValueError()
+                identifier = str(UUID(value['upload_id']))
+                offset = integer(value['offset'])
+                limit = integer(value['chunk_max_bytes'])
+                if (receipt_id and identifier != receipt_id or integer(value['size_bytes']) != size
+                        or value['sha256'] != digest or not 0 <= offset <= size or limit <= 0
+                        or value['status'] not in ('receiving', 'finalizing', 'completed', 'expired')):
+                    raise ValueError()
+                if value['status'] == 'completed':
+                    if (offset != size or not isinstance(value.get('task_id'), str)
+                            or not value['task_id'] or integer(value['job_id']) <= 0):
+                        raise ValueError()
+                return {**value, 'upload_id': identifier, 'offset': offset, 'chunk_max_bytes': limit}
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise fail('The upload receipt did not match the requested file.') from exc
+
+        def pending(value):
+            task_id = None
+            try:
+                if not isinstance(value, dict):
+                    raise ValueError()
+                task_id = value['task_id']
+                job_id = integer(value['job_id'] if value.get('status') == 'completed' else value['upload_id'])
+                if not isinstance(task_id, str) or not task_id or job_id <= 0:
+                    raise ValueError()
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise UploadError('The completion response was invalid. Check the original upload key.',
+                                  idempotency_key=key,
+                                  task_id=task_id if isinstance(task_id, str) and task_id else None) from exc
+            return {'status': 'pending', 'task_id': task_id, 'upload_id': job_id, 'idempotency_key': key}
+
+        def lookup(identifier):
+            try:
+                with self._session.head(f'{endpoint}{identifier}/', timeout=self.timeout) as response:
+                    if response.status_code != 204:
+                        checked_response(response)
+                        raise fail('Expected a receipt status response.')
+                    headers = response.headers
+                    return receipt({
+                        'upload_id': identifier, 'offset': headers.get('Upload-Offset'),
+                        'size_bytes': headers.get('Upload-Length'), 'status': headers.get('Upload-Status'),
+                        'task_id': headers.get('Upload-Task-Id'), 'job_id': headers.get('Upload-Job-Id'),
+                        'chunk_max_bytes': headers.get('Upload-Chunk-Max-Bytes'), 'sha256': headers.get('Upload-SHA256'),
+                    }, identifier)
+            except requests.RequestException as exc:
+                raise fail('Could not verify receipt status. Retry with the same upload key.') from exc
+
+        def recoverable(status):
+            return status in (408, 429) or status >= 500
+
+        with ExitStack() as resources:
+            if isinstance(source, (str, Path)):
+                stream = resources.enter_context(open(source, 'rb'))
+                derived_name = Path(source).name
+            elif isinstance(source, (bytes, bytearray)):
+                stream = resources.enter_context(BytesIO(source))
+                derived_name = 'upload'
+            else:
+                stream = source
+                resources.callback(stream.seek, stream.tell())
+                derived_name = Path(str(getattr(source, 'name', 'upload'))).name
+            stream.seek(0)
+            sample = stream.read(2048)
+            stream.seek(0)
+            effective_filename = (filename or derived_name).replace('\\', '/').rsplit('/', 1)[-1].strip()
+            if (not effective_filename or effective_filename in ('.', '..') or len(effective_filename) > 255
+                    or not effective_filename.isprintable()):
+                raise fail('Supply a valid printable filename.')
+            mime = detect_mime_type(sample)
+            if mime == 'application/octet-stream':
+                mime = mimetypes.guess_type(effective_filename)[0] or mime
+            hasher = hashlib.sha256()
+            counted = 0
+            while data := stream.read(chunk_size):
+                counted += len(data)
+                if counted > size or len(data) > chunk_size:
+                    raise fail('The source changed while computing its SHA-256.')
+                hasher.update(data)
+            if counted != size:
+                raise fail('The source changed while computing its SHA-256.')
+            digest = hasher.hexdigest()
+
+            # A lost creation response is retried with exactly the same UUID and
+            # fingerprint, so a second receipt is never allocated for this call.
+            for attempt in range(_RESUMABLE_ATTEMPTS):
+                try:
+                    with self._session.post(endpoint, json={
+                        'filename': effective_filename, 'size_bytes': size, 'mime_type': mime,
+                        'sha256': digest,
+                    }, headers={'Idempotency-Key': key}, timeout=self.timeout) as response:
+                        if response.status_code in (200, 201):
+                            current = receipt(checked_response(response))
+                            break
+                        if not recoverable(response.status_code) or attempt == _RESUMABLE_ATTEMPTS - 1:
+                            checked_response(response)
+                            raise fail('Unexpected receipt creation response.')
+                except requests.RequestException as exc:
+                    if attempt == _RESUMABLE_ATTEMPTS - 1:
+                        raise fail('Could not create the receipt. Retry with the same upload key.') from exc
+            identifier = current['upload_id']
+            no_progress = 0
+            rewinds = 0
+            while True:
+                if current['status'] == 'completed':
+                    return pending(current), size, effective_filename, mime
+                if current['status'] == 'expired':
+                    raise fail('The upload receipt expired. Check the original upload key.')
+                offset = current['offset']
+                if offset == size:
+                    try:
+                        with self._session.post(f'{endpoint}{identifier}/complete/', timeout=self.timeout) as response:
+                            if response.status_code == 202:
+                                value = checked_response(response)
+                                if not isinstance(value, dict):
+                                    raise fail('Unexpected upload completion response.')
+                                if value.get('status') == 'completed':
+                                    value = receipt(value, identifier)
+                                elif value.get('status') != 'pending':
+                                    raise fail('Unexpected upload completion response.')
+                                return pending(value), size, effective_filename, mime
+                            if response.status_code == 409:
+                                try:
+                                    conflict = response.json()
+                                except ValueError:
+                                    raise fail('The completion conflict response was invalid.') from None
+                                if not isinstance(conflict, dict) or ('code' in conflict or 'offset' not in conflict):
+                                    checked_response(response)
+                                else:
+                                    receipt(conflict, identifier)
+                            elif not recoverable(response.status_code):
+                                checked_response(response)
+                                raise fail('Unexpected upload completion response.')
+                    except requests.RequestException:
+                        pass
+                    current = lookup(identifier)
+                elif current['status'] == 'receiving':
+                    length = min(chunk_size, current['chunk_max_bytes'], size - offset)
+                    try:
+                        stream.seek(offset)
+                        data = stream.read(length)
+                        if len(data) < length:
+                            pieces = bytearray(data)
+                            while len(pieces) < length:
+                                part = stream.read(length - len(pieces))
+                                if not part:
+                                    break
+                                pieces.extend(part)
+                            data = bytes(pieces)
+                    except OSError as exc:
+                        raise fail('Could not read the source. Retry with the same upload key.') from exc
+                    if len(data) != length:
+                        raise fail('The source changed during upload.')
+                    try:
+                        with self._session.patch(f'{endpoint}{identifier}/', data=data, headers={
+                            'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': str(offset),
+                        }, timeout=self.timeout) as response:
+                            if response.status_code == 200:
+                                current = receipt(checked_response(response), identifier)
+                                if current['offset'] != offset + length:
+                                    raise fail('Unexpected offset after an acknowledged chunk.')
+                            elif response.status_code == 409:
+                                try:
+                                    conflict = response.json()
+                                except ValueError:
+                                    raise fail('The chunk conflict response was invalid.') from None
+                                if not isinstance(conflict, dict) or 'code' in conflict or 'offset' not in conflict:
+                                    checked_response(response)
+                                else:
+                                    receipt(conflict, identifier)
+                                current = lookup(identifier)
+                            elif recoverable(response.status_code):
+                                current = lookup(identifier)
+                            else:
+                                checked_response(response)
+                                raise fail('Unexpected chunk response.')
+                    except requests.RequestException:
+                        current = lookup(identifier)
+                else:
+                    raise fail('The server is finalizing a receipt that does not contain all bytes.')
+
+                if current['status'] == 'completed':
+                    continue
+                if current['offset'] < offset:
+                    rewinds += 1
+                    if rewinds >= _RESUMABLE_ATTEMPTS:
+                        raise fail('Receipt offset repeatedly regressed. Retry using the same upload key and file.')
+                no_progress = 0 if current['offset'] > offset else no_progress + 1
+                if no_progress >= _RESUMABLE_ATTEMPTS:
+                    raise fail('Upload did not advance. Retry using the same upload key and file.')
+
+    def upload_resumable_async(
+        self, source: Union[str, Path, bytes, IO[bytes]], filename: Optional[str] = None, *,
+        idempotency_key: Optional[str] = None, chunk_size: int = _RESUMABLE_CHUNK_SIZE,
+    ) -> Dict[str, Any]:
+        """Stage a file in bounded requests and return its durable job."""
+        payload, _, _, _ = self._post_resumable_upload(source, filename, idempotency_key, chunk_size)
+        return cast(Dict[str, Any], payload)
+
+    def upload_resumable(
+        self, source: Union[str, Path, bytes, IO[bytes]], filename: Optional[str] = None, *,
+        idempotency_key: Optional[str] = None, chunk_size: int = _RESUMABLE_CHUNK_SIZE,
+    ) -> UploadedFile:
+        """Resume the same file using the same UUID and wait for storage completion."""
+        payload, size, name, mime = self._post_resumable_upload(source, filename, idempotency_key, chunk_size)
+        try:
+            return self._wait_for_upload(payload['task_id'], name, size, mime)
+        except TeleStoreError as exc:
+            exc.idempotency_key = payload['idempotency_key']
+            raise
 
     def get_upload_status(self, task_id: str) -> Dict[str, Any]:
         """Return current status for a pending upload task."""

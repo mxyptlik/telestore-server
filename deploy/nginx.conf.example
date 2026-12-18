@@ -37,7 +37,7 @@ server {
         proxy_pass http://telestore_web;
     }
 
-    location ^~ /files/upload/resumable/ {
+    location ~ ^/files/upload/(api/)?resumable/ {
         # Must cover UPLOAD_RESUMABLE_CHUNK_MAX_BYTES (16 MiB by default).
         client_max_body_size 16m;
         proxy_request_buffering off;

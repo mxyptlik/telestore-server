@@ -15,6 +15,7 @@ from django.shortcuts import get_object_or_404
 from django.http import JsonResponse, HttpResponse, FileResponse, HttpResponseServerError, HttpResponseNotFound, StreamingHttpResponse
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 from django.db.models import Count, Sum
 from django.db.models.functions import Coalesce
@@ -418,6 +419,10 @@ class UploadIdempotencyConflict(ValueError):
     pass
 
 
+class UploadChecksumMismatch(ValueError):
+    pass
+
+
 class UploadAdmissionRejected(Exception):
     def __init__(self, message, status):
         super().__init__(message)
@@ -427,9 +432,11 @@ class UploadAdmissionRejected(Exception):
         return JsonResponse({'error': str(self), 'status': 'error'}, status=self.status)
 
 
-def _replay_upload_job(job, uploaded_file, api_key, staged_digest=None):
+def _replay_upload_job(job, uploaded_file, api_key, staged_digest=None, expected_sha256=''):
     if job.idempotency_key.startswith('api:'):
         if job.api_key_id != api_key.pk or job.original_filename != uploaded_file.name or job.size_bytes != uploaded_file.size:
+            raise UploadIdempotencyConflict
+        if expected_sha256 and job.verification_evidence.get('server_sha256') != expected_sha256:
             raise UploadIdempotencyConflict
         if staged_digest is None:
             digest = sha256()
@@ -441,11 +448,23 @@ def _replay_upload_job(job, uploaded_file, api_key, staged_digest=None):
     return job, SimpleNamespace(id=job.task_id)
 
 
-def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idempotency_key=''):
+def _check_api_receipt_identity(user, api_key, idempotency_key, filename, size, digest=None):
+    if not idempotency_key.startswith('api:'):
+        return
+    receipt = ResumableUpload.objects.filter(user=user, request_key=uuid.UUID(idempotency_key[4:])).first()
+    if receipt and (receipt.api_key_id != getattr(api_key, 'pk', None)
+                    or receipt.original_filename != filename or receipt.expected_size_bytes != size
+                    or (digest is not None and receipt.expected_sha256 != digest)):
+        raise UploadIdempotencyConflict
+
+
+def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idempotency_key='', expected_sha256=''):
     if idempotency_key:
         existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
         if existing:
-            return _replay_upload_job(existing, uploaded_file, api_key)
+            return _replay_upload_job(existing, uploaded_file, api_key, expected_sha256=expected_sha256)
+    _check_api_receipt_identity(user, api_key, idempotency_key, uploaded_file.name, uploaded_file.size,
+                                expected_sha256 or None)
     backend = get_staging_backend()
     backend_name = getattr(settings, 'UPLOAD_STAGING_BACKEND', 'filesystem')
     backend_kind = {
@@ -460,7 +479,7 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
         if idempotency_key:
             existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
             if existing:
-                return _replay_upload_job(existing, uploaded_file, api_key)
+                return _replay_upload_job(existing, uploaded_file, api_key, expected_sha256=expected_sha256)
         raise UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507) from exc
     logger.info(
         "Upload staged filename=%s size=%s user_id=%s api_key_id=%s key=%s",
@@ -474,7 +493,14 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
     try:
         if staged.size_bytes != uploaded_file.size:
             raise StagingIntegrityError('Staged bytes differ in length from the upload source')
+        if expected_sha256 and staged.sha256 != expected_sha256:
+            raise UploadChecksumMismatch
         with transaction.atomic():
+            if idempotency_key.startswith('api:'):
+                # Serialize acceptance with API receipt creation for the same user.
+                User.objects.select_for_update().get(pk=user.pk)
+                _check_api_receipt_identity(user, api_key, idempotency_key, uploaded_file.name,
+                                            staged.size_bytes, staged.sha256)
             SchedulingAccount.objects.select_for_update().get_or_create(
                 account_key='global-upload', defaults={'service_class': SchedulingAccount.SERVICE_INTERACTIVE},
             )
@@ -527,7 +553,7 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
         if idempotency_key:
             existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
             if existing:
-                return _replay_upload_job(existing, uploaded_file, api_key, staged.sha256)
+                return _replay_upload_job(existing, uploaded_file, api_key, staged.sha256, expected_sha256)
         raise
     except Exception:
         # Receipt could not become an accepted job. Delete only this unreferenced object.
@@ -970,7 +996,7 @@ def _resumable_channel_for_user(user):
 
 
 def _resumable_payload(upload):
-    return {
+    payload = {
         'upload_id': str(upload.pk),
         'status': upload.status,
         'offset': upload.received_size_bytes,
@@ -980,25 +1006,61 @@ def _resumable_payload(upload):
         'task_id': upload.upload_job.task_id if upload.upload_job_id else None,
         'job_id': upload.upload_job_id,
     }
+    if upload.expected_sha256:
+        payload['sha256'] = upload.expected_sha256
+    return payload
+
+
+def _resumable_receipts(user, api_key=None):
+    receipts = ResumableUpload.objects.filter(user=user)
+    if api_key is not None:
+        return receipts.filter(api_key=api_key, request_key__isnull=False)
+    return receipts.filter(request_key__isnull=True)
+
+
+def _resumable_job_key(upload):
+    return f'api:{upload.request_key}' if upload.request_key else f'resumable:{upload.pk}'
+
+
+def _api_upload_identity_matches(job, api_key_id, filename, size, digest):
+    return (job.api_key_id == api_key_id and job.original_filename == filename and job.size_bytes == size
+            and job.verification_evidence.get('server_sha256') == digest)
+
+
+def _resumable_conflict():
+    return JsonResponse({'error': 'The upload key is already in use for a different request.',
+                         'code': 'idempotency_conflict', 'status': 'error'}, status=409)
 
 
 def _recover_accepted_resumable_job(upload):
     if upload.upload_job_id:
-        if upload.status != ResumableUpload.STATUS_COMPLETED:
+        if upload.request_key and not _api_upload_identity_matches(
+                upload.upload_job, upload.api_key_id, upload.original_filename, upload.expected_size_bytes,
+                upload.expected_sha256):
+            raise UploadIdempotencyConflict
+        if (upload.status != ResumableUpload.STATUS_COMPLETED or
+                (upload.request_key and upload.received_size_bytes != upload.expected_size_bytes)):
+            received = upload.expected_size_bytes if upload.request_key else upload.received_size_bytes
             ResumableUpload.objects.filter(pk=upload.pk, upload_job_id=upload.upload_job_id).update(
-                status=ResumableUpload.STATUS_COMPLETED, updated_at=timezone.now(),
+                status=ResumableUpload.STATUS_COMPLETED, received_size_bytes=received, updated_at=timezone.now(),
             )
             upload.status = ResumableUpload.STATUS_COMPLETED
+            upload.received_size_bytes = received
         return
-    job = UploadJob.objects.filter(user_id=upload.user_id, idempotency_key=f'resumable:{upload.pk}').first()
+    job = UploadJob.objects.filter(user_id=upload.user_id, idempotency_key=_resumable_job_key(upload)).first()
     if job is None:
         return
+    if upload.request_key and not _api_upload_identity_matches(
+            job, upload.api_key_id, upload.original_filename, upload.expected_size_bytes, upload.expected_sha256):
+        raise UploadIdempotencyConflict
+    received = upload.expected_size_bytes if upload.request_key else upload.received_size_bytes
     updated = ResumableUpload.objects.filter(pk=upload.pk, upload_job__isnull=True).update(
-        upload_job=job, status=ResumableUpload.STATUS_COMPLETED, updated_at=timezone.now(),
+        upload_job=job, status=ResumableUpload.STATUS_COMPLETED, received_size_bytes=received, updated_at=timezone.now(),
     )
     if updated:
         upload.upload_job = job
         upload.status = ResumableUpload.STATUS_COMPLETED
+        upload.received_size_bytes = received
     else:
         upload.refresh_from_db()
 
@@ -1006,9 +1068,38 @@ def _recover_accepted_resumable_job(upload):
 @login_required
 @require_http_methods(['POST'])
 def create_resumable_upload(request):
+    return _create_resumable_upload(request, request.user)
+
+
+@csrf_exempt
+@never_cache
+@require_http_methods(['POST'])
+def api_create_resumable_upload(request):
+    api_key = get_api_key_from_request(request)
+    if api_key is None:
+        return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+    return _create_resumable_upload(request, api_key.user, api_key)
+
+
+def _create_resumable_upload(request, user, api_key=None):
     payload = get_request_payload(request)
     if payload is None:
         return JsonResponse({'error': 'Invalid JSON payload', 'status': 'error'}, status=400)
+    request_key = None
+    expected_sha256 = ''
+    if api_key is not None:
+        if request.content_type != 'application/json' or not isinstance(payload, dict):
+            return JsonResponse({'error': 'A JSON object is required.', 'status': 'error'}, status=400)
+        try:
+            request_key = uuid.UUID(request.headers.get('Idempotency-Key', ''))
+        except ValueError:
+            return JsonResponse({'error': 'Idempotency-Key must be a UUID.', 'status': 'error'}, status=400)
+        digest = payload.get('sha256')
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+            return JsonResponse({'error': 'A valid SHA-256 digest is required.', 'status': 'error'}, status=400)
+        expected_sha256 = digest.lower()
+        if (not isinstance(payload.get('filename'), str) or type(payload.get('size_bytes')) is not int):
+            return JsonResponse({'error': 'filename and an integer size_bytes are required.', 'status': 'error'}, status=400)
     try:
         filename = str(payload['filename']).strip()
         expected_size = int(payload['size_bytes'])
@@ -1016,41 +1107,87 @@ def create_resumable_upload(request):
         return JsonResponse({'error': 'filename and size_bytes are required', 'status': 'error'}, status=400)
     if not filename or len(filename) > 255:
         return JsonResponse({'error': 'Invalid upload filename or size', 'status': 'error'}, status=400)
-    rejection = upload_size_rejection(expected_size)
-    if rejection is not None:
-        return rejection
-    try:
-        channel = _resumable_channel_for_user(request.user)
-    except PermissionError as exc:
-        return JsonResponse({'error': str(exc), 'status': 'error'}, status=403)
-    receipt_dir = settings.UPLOAD_RESUMABLE_DIR
-    os.makedirs(receipt_dir, exist_ok=True)
-    receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.part')
+    if api_key is not None and (filename in {'.', '..'} or '/' in filename or '\\' in filename or not filename.isprintable()):
+        return JsonResponse({'error': 'Invalid upload filename.', 'status': 'error'}, status=400)
+
+    receipt_path = None
     try:
         with transaction.atomic():
-            User.objects.select_for_update().get(pk=request.user.pk)
+            owner = User.objects.select_for_update().get(pk=user.pk)
             accepted_at = timezone.now()
+            expires_at = accepted_at + timedelta(seconds=settings.UPLOAD_RESUMABLE_TTL_SECONDS)
+            if api_key is not None:
+                if not owner.is_active or not APIKey.objects.filter(pk=api_key.pk, user=user).update(last_used=accepted_at):
+                    return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+                existing = ResumableUpload.objects.filter(user=user, request_key=request_key).first()
+                if existing:
+                    if (existing.api_key_id != api_key.pk or existing.original_filename != filename
+                            or existing.expected_size_bytes != expected_size or existing.expected_sha256 != expected_sha256):
+                        return _resumable_conflict()
+                    _recover_accepted_resumable_job(existing)
+                    if not existing.upload_job_id and (existing.expires_at <= accepted_at or existing.status in (
+                            ResumableUpload.STATUS_EXPIRED, ResumableUpload.STATUS_COMPLETED)):
+                        return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+                    return JsonResponse(_resumable_payload(existing), status=200)
+                job = UploadJob.objects.filter(user=user, idempotency_key=f'api:{request_key}').first()
+                if job:
+                    if not _api_upload_identity_matches(job, api_key.pk, filename, expected_size, expected_sha256):
+                        return _resumable_conflict()
+                    upload = ResumableUpload.objects.create(
+                        user=user, api_key=api_key, request_key=request_key, expected_sha256=expected_sha256,
+                        channel=job.channel, original_filename=filename, mime_type=job.mime_type,
+                        expected_size_bytes=expected_size, received_size_bytes=expected_size, receipt_path='',
+                        status=ResumableUpload.STATUS_COMPLETED, upload_job=job, expires_at=expires_at,
+                    )
+                    return JsonResponse(_resumable_payload(upload), status=200)
+
+            rejection = upload_size_rejection(expected_size)
+            if rejection is not None:
+                return rejection
+            try:
+                channel = _resumable_channel_for_user(user)
+            except PermissionError as exc:
+                return JsonResponse({'error': str(exc), 'status': 'error'}, status=403)
             active = ResumableUpload.objects.filter(
-                user=request.user, upload_job__isnull=True, expires_at__gt=accepted_at,
+                user=user, upload_job__isnull=True, expires_at__gt=accepted_at,
                 status__in=[ResumableUpload.STATUS_RECEIVING, ResumableUpload.STATUS_FINALIZING],
             ).aggregate(receipts=Count('pk'), size=Sum('expected_size_bytes', default=0))
             if (active['receipts'] >= settings.UPLOAD_USER_PENDING_LIMIT
                     or active['size'] + expected_size > settings.UPLOAD_USER_ACTIVE_BYTES):
                 return JsonResponse({'error': 'Your unfinished uploads have reached the receipt limit.'}, status=429)
 
+            receipt_dir = settings.UPLOAD_RESUMABLE_DIR
+            os.makedirs(receipt_dir, exist_ok=True)
+            ensure_disk_capacity(receipt_dir, 0)
+            receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.part')
             with open(receipt_path, 'xb'):
                 pass
             upload = ResumableUpload.objects.create(
-                user=request.user,
+                user=user,
+                api_key=api_key,
+                request_key=request_key,
+                expected_sha256=expected_sha256,
                 channel=channel,
                 original_filename=filename,
                 mime_type=str(payload.get('mime_type') or 'application/octet-stream')[:100],
                 expected_size_bytes=expected_size,
                 receipt_path=receipt_path,
-                expires_at=accepted_at + timedelta(seconds=settings.UPLOAD_RESUMABLE_TTL_SECONDS),
+                expires_at=expires_at,
             )
+    except UploadIdempotencyConflict:
+        return _resumable_conflict()
+    except StagingCapacityError:
+        return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
+    except OSError as exc:
+        if receipt_path:
+            remove_resumable_receipt_bytes(receipt_path)
+        try:
+            raise_if_disk_full(exc)
+        except StagingCapacityError:
+            return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
+        raise
     except Exception:
-        if os.path.exists(receipt_path):
+        if receipt_path and os.path.exists(receipt_path):
             os.unlink(receipt_path)
         raise
     return JsonResponse(_resumable_payload(upload), status=201)
@@ -1059,20 +1196,43 @@ def create_resumable_upload(request):
 @login_required
 @require_http_methods(['HEAD', 'PATCH'])
 def resumable_upload_chunk(request, upload_id):
+    return _resumable_upload_chunk(request, upload_id, request.user)
+
+
+@csrf_exempt
+@never_cache
+@require_http_methods(['HEAD', 'PATCH'])
+def api_resumable_upload_chunk(request, upload_id):
+    api_key = get_api_key_from_request(request)
+    if api_key is None:
+        return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+    return _resumable_upload_chunk(request, upload_id, api_key.user, api_key)
+
+
+def _resumable_upload_chunk(request, upload_id, user, api_key=None):
+    receipts = _resumable_receipts(user, api_key)
     try:
-        upload = ResumableUpload.objects.select_related('upload_job').get(pk=upload_id, user=request.user)
+        upload = receipts.select_related('upload_job').get(pk=upload_id)
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
-    if request.method == 'HEAD' or upload.status != ResumableUpload.STATUS_RECEIVING:
-        _recover_accepted_resumable_job(upload)
+    try:
+        if api_key is not None or request.method == 'HEAD' or upload.status != ResumableUpload.STATUS_RECEIVING:
+            _recover_accepted_resumable_job(upload)
+    except UploadIdempotencyConflict:
+        return _resumable_conflict()
+    if not upload.upload_job_id and upload.status == ResumableUpload.STATUS_COMPLETED:
+        return JsonResponse({'error': 'The accepted upload is no longer retained.', 'status': 'error'}, status=410)
     # A completed receipt remains a pointer to its durable job after byte TTL.
     if not upload.upload_job_id and (upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED):
-        updated = ResumableUpload.objects.filter(pk=upload_id, upload_job__isnull=True).update(
+        updated = receipts.filter(pk=upload_id, upload_job__isnull=True).update(
             status=ResumableUpload.STATUS_EXPIRED, updated_at=timezone.now(),
         )
         if updated:
             upload.status = ResumableUpload.STATUS_EXPIRED
-            _recover_accepted_resumable_job(upload)
+            try:
+                _recover_accepted_resumable_job(upload)
+            except UploadIdempotencyConflict:
+                return _resumable_conflict()
         else:
             upload.refresh_from_db()
         if not upload.upload_job_id:
@@ -1085,10 +1245,18 @@ def resumable_upload_chunk(request, upload_id):
         response['Upload-Task-Id'] = upload.upload_job.task_id if upload.upload_job_id else ''
         response['Upload-Job-Id'] = str(upload.upload_job_id) if upload.upload_job_id else ''
         response['Upload-Chunk-Max-Bytes'] = str(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES)
+        if upload.expected_sha256:
+            response['Upload-SHA256'] = upload.expected_sha256
         response['Cache-Control'] = 'private, no-store'
         return response
     if upload.upload_job_id or upload.status != ResumableUpload.STATUS_RECEIVING:
+        if api_key is not None:
+            response = JsonResponse(_resumable_payload(upload), status=409)
+            response['Upload-Offset'] = str(upload.received_size_bytes)
+            return response
         return JsonResponse({'error': 'This upload is no longer receiving chunks', 'status': 'error'}, status=409)
+    if api_key is not None and request.content_type != 'application/offset+octet-stream':
+        return JsonResponse({'error': 'Upload chunks must use application/offset+octet-stream.', 'status': 'error'}, status=415)
     try:
         requested_offset = int(request.headers.get('Upload-Offset', ''))
     except ValueError:
@@ -1097,10 +1265,22 @@ def resumable_upload_chunk(request, upload_id):
     if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
         return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
     with transaction.atomic():
-        upload = ResumableUpload.objects.select_for_update().get(pk=upload.pk)
+        try:
+            upload = receipts.select_for_update().get(pk=upload.pk)
+        except ResumableUpload.DoesNotExist:
+            return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+        if api_key is not None:
+            try:
+                _recover_accepted_resumable_job(upload)
+            except UploadIdempotencyConflict:
+                return _resumable_conflict()
         if not upload.upload_job_id and upload.expires_at <= timezone.now():
             return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
         if upload.upload_job_id or upload.status != ResumableUpload.STATUS_RECEIVING:
+            if api_key is not None:
+                response = JsonResponse(_resumable_payload(upload), status=409)
+                response['Upload-Offset'] = str(upload.received_size_bytes)
+                return response
             return JsonResponse({'error': 'This upload is no longer receiving chunks', 'status': 'error'}, status=409)
         actual_offset = os.path.getsize(upload.receipt_path) if os.path.exists(upload.receipt_path) else 0
         if actual_offset != upload.received_size_bytes:
@@ -1115,10 +1295,17 @@ def resumable_upload_chunk(request, upload_id):
         receipt_directory = os.path.dirname(upload.receipt_path) or '.'
         if shutil.disk_usage(receipt_directory).free - len(chunk) < settings.UPLOAD_DISK_MIN_FREE_BYTES:
             return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
-        with open(upload.receipt_path, 'ab') as target:
-            target.write(chunk)
-            target.flush()
-            os.fsync(target.fileno())
+        try:
+            with open(upload.receipt_path, 'ab') as target:
+                target.write(chunk)
+                target.flush()
+                os.fsync(target.fileno())
+        except OSError as exc:
+            try:
+                raise_if_disk_full(exc)
+            except StagingCapacityError:
+                return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
+            raise
         upload.received_size_bytes = actual_offset + len(chunk)
         upload.save(update_fields=['received_size_bytes', 'updated_at'])
     response = JsonResponse(_resumable_payload(upload))
@@ -1129,12 +1316,69 @@ def resumable_upload_chunk(request, upload_id):
 @login_required
 @require_http_methods(['POST'])
 def complete_resumable_upload(request, upload_id):
+    return _complete_resumable_upload(request, upload_id, request.user)
+
+
+@csrf_exempt
+@never_cache
+@require_http_methods(['POST'])
+def api_complete_resumable_upload(request, upload_id):
+    api_key = get_api_key_from_request(request)
+    if api_key is None:
+        return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+    return _complete_resumable_upload(request, upload_id, api_key.user, api_key)
+
+
+def _reset_resumable_checksum_mismatch(receipts, upload_id):
     try:
         with transaction.atomic():
-            upload = ResumableUpload.objects.select_for_update().get(pk=upload_id, user=request.user)
+            upload = receipts.select_for_update().get(pk=upload_id)
             _recover_accepted_resumable_job(upload)
             if upload.upload_job_id:
                 return JsonResponse(_resumable_payload(upload), status=202)
+            if upload.status == ResumableUpload.STATUS_COMPLETED:
+                return JsonResponse({'error': 'The accepted upload is no longer retained.', 'status': 'error'}, status=410)
+            if upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED:
+                return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+            with open(upload.receipt_path, 'wb') as target:
+                target.flush()
+                os.fsync(target.fileno())
+            upload.received_size_bytes = 0
+            upload.status = ResumableUpload.STATUS_RECEIVING
+            upload.save(update_fields=['received_size_bytes', 'status', 'updated_at'])
+    except ResumableUpload.DoesNotExist:
+        return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    except UploadIdempotencyConflict:
+        return _resumable_conflict()
+    except OSError as exc:
+        try:
+            raise_if_disk_full(exc)
+        except StagingCapacityError:
+            return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
+        return JsonResponse({'error': 'Unable to reset the upload receipt. Retry later.', 'status': 'error'}, status=500)
+    response = JsonResponse({**_resumable_payload(upload), 'code': 'checksum_mismatch',
+                             'error': 'Uploaded bytes did not match the expected SHA-256. Retry the original file.'}, status=409)
+    response['Upload-Offset'] = '0'
+    return response
+
+
+def _complete_resumable_upload(request, upload_id, user, api_key=None):
+    receipts = _resumable_receipts(user, api_key)
+    try:
+        with transaction.atomic():
+            upload = receipts.select_for_update().get(pk=upload_id)
+            _recover_accepted_resumable_job(upload)
+            if upload.upload_job_id:
+                return JsonResponse(_resumable_payload(upload), status=202)
+            if upload.status == ResumableUpload.STATUS_COMPLETED:
+                return JsonResponse({'error': 'The accepted upload is no longer retained.', 'status': 'error'}, status=410)
+            if api_key is not None:
+                if upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED:
+                    return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+                if upload.received_size_bytes != upload.expected_size_bytes:
+                    response = JsonResponse({**_resumable_payload(upload), 'error': 'Upload is incomplete.'}, status=409)
+                    response['Upload-Offset'] = str(upload.received_size_bytes)
+                    return response
             if upload.expires_at <= timezone.now() or upload.received_size_bytes != upload.expected_size_bytes:
                 return JsonResponse({'error': 'Upload is incomplete or expired', 'status': 'error'}, status=409)
             rejection = upload_size_rejection(upload.expected_size_bytes)
@@ -1167,26 +1411,37 @@ def complete_resumable_upload(request, upload_id):
                 return JsonResponse(_resumable_payload(upload), status=202)
             raise
         with handle:
+            source = File(handle, name=upload.original_filename)
+            if source.size != upload.expected_size_bytes:
+                if upload.expected_sha256:
+                    raise UploadChecksumMismatch
+                raise StagingIntegrityError('Receipt size changed before staging.')
             upload_job, task = create_upload_job(
-                uploaded_file=File(handle, name=upload.original_filename), user=upload.user,
-                api_key=None, channel=upload.channel, mime_type=upload.mime_type,
-                idempotency_key=f'resumable:{upload.pk}',
+                uploaded_file=source, user=upload.user,
+                api_key=api_key, channel=upload.channel, mime_type=upload.mime_type,
+                idempotency_key=_resumable_job_key(upload), expected_sha256=upload.expected_sha256,
             )
         with transaction.atomic():
-            upload = ResumableUpload.objects.select_for_update().get(pk=upload_id)
-            if upload.upload_job_id:
-                return JsonResponse(_resumable_payload(upload), status=202)
-            upload.upload_job = upload_job
-            upload.status = ResumableUpload.STATUS_COMPLETED
-            upload.save(update_fields=['upload_job', 'status', 'updated_at'])
+            upload = receipts.select_for_update().get(pk=upload_id)
+            already_linked = bool(upload.upload_job_id)
+            if not already_linked:
+                upload.upload_job = upload_job
+                upload.status = ResumableUpload.STATUS_COMPLETED
+                upload.save(update_fields=['upload_job', 'status', 'updated_at'])
         if remove_resumable_receipt_bytes(receipt_path):
             ResumableUpload.objects.filter(pk=upload_id, receipt_path=receipt_path).update(receipt_path='')
+        if already_linked:
+            return JsonResponse(_resumable_payload(upload), status=202)
         return pending_upload_response(upload_job, task)
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    except UploadIdempotencyConflict:
+        return _resumable_conflict()
+    except UploadChecksumMismatch:
+        return _reset_resumable_checksum_mismatch(receipts, upload_id)
     except UploadAdmissionRejected as exc:
-        ResumableUpload.objects.filter(
-            pk=upload_id, user=request.user, upload_job__isnull=True, status=ResumableUpload.STATUS_FINALIZING,
+        receipts.filter(
+            pk=upload_id, upload_job__isnull=True, status=ResumableUpload.STATUS_FINALIZING,
         ).update(status=ResumableUpload.STATUS_RECEIVING, updated_at=timezone.now())
         return exc.response()
     except Exception:

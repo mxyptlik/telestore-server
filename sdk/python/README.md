@@ -6,13 +6,19 @@ Python 3.10 or newer is required by the patched HTTP dependencies.
 
 [Project](https://github.com/mxyptlik/telestore-server) · [Self-hosting](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/SELF_HOSTING.md) · [Issues](https://github.com/mxyptlik/telestore-python/issues)
 
-## Install SDK 0.2.1
+## Install SDK 0.2.2
 
 ```bash
-python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl"
+python -m pip install telestore==0.2.2
 ```
 
-The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.1) also includes the source archive and SHA-256 checksums.
+To install the same wheel from the public GitHub release:
+
+```bash
+python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl"
+```
+
+The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.2) also includes the source archive and SHA-256 checksums.
 
 ## Install from source
 
@@ -55,7 +61,23 @@ finished = client.wait_for_upload(job["task_id"])
 
 `upload_async()` submits a background server job. Retry eligible failed staged jobs with `client.retry_upload(upload_id)` without resending the source. Upload errors can include `task_id` and `upload_id` for inspection. On a server that supports upload idempotency, call `client.get_upload_request_status(error.idempotency_key)` after a connection interruption. To replay the request, reuse that UUID, filename and bytes with the creating API key. Additional helpers include `upload_text()`, `upload_json()` and `upload_image()`.
 
-The client checks the application's 2 GiB ceiling. New TeleStore servers default to a 2,000 MiB upload limit for standard Telegram accounts, and operators can configure a lower limit. A smaller deployment limit is reported as an `UploadError`. Upload timeouts and polling are configurable:
+The client checks the application's 2 GiB ceiling. New TeleStore servers default to a 2,000 MiB upload limit for standard Telegram accounts, and operators can configure a lower limit. A smaller deployment limit is reported as an `UploadError`.
+
+### Resumable uploads on hosted servers
+
+For large files or slow connections use the resumable API introduced in SDK 0.2.2 and supported by current servers. Each request sends at most 8 MiB by default; set a smaller `chunk_size` in bytes when needed. The SDK computes a SHA-256 fingerprint before creating the receipt and checks the server's authoritative offset after an interrupted chunk.
+
+```python
+from uuid import uuid4
+
+request_key = str(uuid4())  # Save this key before submitting.
+job = client.upload_resumable_async("video.mp4", idempotency_key=request_key)
+finished = client.wait_for_upload(job["task_id"])
+```
+
+Call `upload_resumable()` instead to wait for storage completion automatically. If the upload is interrupted, reopen the same source using the same filename, API key and request UUID. The server checks its content digest and resumes the receipt or returns the already accepted job. An expired receipt is reported as an error; check the request's job status before intentionally opening a new upload with a new UUID. Existing `upload()` and `upload_async()` retain their multipart behavior. Resumable methods require seekable binary inputs.
+
+Upload timeouts and polling are configurable:
 
 ```python
 client = TeleStoreClient(

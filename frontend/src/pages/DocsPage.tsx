@@ -7,7 +7,7 @@ import Brand from '../components/Brand';
 import { PROJECT_ISSUES_URL, REPOSITORY_URL } from '../lib/project';
 import './docs.css';
 
-const SDK_INSTALL_COMMAND = 'python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.1/telestore-0.2.1-py3-none-any.whl#sha256=ac48219b77605602c76576e20645a07e09dbbfc82dea10d07f5b957942daec5c"';
+const SDK_INSTALL_COMMAND = 'python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl#sha256=63240cf10508c20800e2034935a9d896d626f56a8ab65b596cabf1db24eedf4d"';
 
 const topics = [
   { id: 'quickstart', label: 'Quickstart', description: 'Upload your first file.' },
@@ -195,7 +195,7 @@ npm run build`}</Code>
       return (
         <>
           <Section title="From the public SDK release">
-            <p>With Python 3.10 or newer, install the verified wheel for SDK 0.2.1.</p>
+            <p>With Python 3.10 or newer, install the verified wheel for SDK 0.2.2.</p>
             <Code language="shell">{SDK_INSTALL_COMMAND}</Code>
           </Section>
           <Section title="From a server checkout">
@@ -270,6 +270,15 @@ else:
               Keep the task ID if waiting times out. Resume waiting for that task instead of
               uploading the bytes again.
             </p>
+          </Section>
+          <Section title="Resume a large or interrupted upload">
+            <p>Use the resumable methods in SDK 0.2.2 for slow connections or hosts with request time limits.</p>
+            <Code>{`from uuid import uuid4
+
+request_key = str(uuid4())  # save this key before submitting
+pending = client.upload_resumable_async("recording.mp4", idempotency_key=request_key)
+result = client.wait_for_upload(pending["task_id"])`}</Code>
+            <p>Retry the same source and filename with the same API key and request UUID to resume the verified receipt. Use <code>upload_resumable()</code> to wait automatically.</p>
           </Section>
         </>
       );
