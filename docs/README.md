@@ -7,6 +7,7 @@ Start with the [project overview](../README.md), then choose the guide for your 
 | Task | Guide |
 |---|---|
 | Run the backend and web application | [Self-hosting](guides/SELF_HOSTING.md) |
+| Prepare the Railway deployment | [Railway](guides/RAILWAY.md) |
 | Integrate storage into a Python application | [Python SDK](../sdk/python/README.md) |
 | Configure uploads, workers and staging | [Upload configuration](guides/UPLOAD_CONFIGURATION_GUIDE.md) |
 | Configure file replicas and database recovery | [Backup and recovery](guides/BACKUP_RECOVERY.md) |

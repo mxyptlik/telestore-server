@@ -32,7 +32,7 @@ python tools/run_build_preview.py
 
 Open http://127.0.0.1:8010/landing/. The launcher creates disposable metadata and accounts in `.build-preview/preview.sqlite3`, isolates receipt/staging paths, blocks external provider connections and does not run Celery workers. Local credentials are documented in [build status](docs/planning/revamp/BUILD-STATUS.md). This is a UI development fixture, not a real storage deployment. Provider completion, live downloads and provider-verified restore require your own integration environment.
 
-For hot reloading, run Django on8000 with your configured development environment and `npm run dev` from frontend/; Vite proxies API traffic to8000. Do not point development work at a production database.
+For hot reloading, run Django on port 8000 with your configured development environment and `npm run dev` from frontend/; Vite proxies API traffic to port 8000. Do not point development work at a production database.
 
 ## Test your change
 
@@ -69,7 +69,7 @@ Read [system design](docs/architecture/SYSTEM_DESIGN.md), [upload configuration]
 
 ## Submit a pull request
 
-Explain the concrete problem and resulting behavior. Link the relevant issue and include checks run. Add UI screenshots where useful and migration, rollout and rollback notes for backend/schema changes. Keep the change focused and update affected docs with the code. No contributor agreement or automatic merge policy is implied by this guide.
+Explain the concrete problem and resulting behavior. Link the relevant issue and include checks run. Add UI screenshots where useful and migration, rollout and rollback notes for backend/schema changes. Keep the change focused and update affected docs with the code. A maintainer reviews passing checks before merging. Use the PR checklist to document regression coverage and operational impact.
 
 ## Licence and attribution
 

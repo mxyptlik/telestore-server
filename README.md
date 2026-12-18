@@ -21,6 +21,12 @@ TeleStore is a self-hostable file-storage application. Upload, organize, search,
 
 See the [durability test results](docs/planning/revamp/DURABILITY-CASES.md) and [remaining hosted-release work](docs/planning/revamp/TODO.md#december-16-release-gates).
 
+## File size limits
+
+A standard deployment accepts files up to 2,000 mebibytes (2,097,152,000 bytes, about 2.10 gigabytes). The application's absolute client ceiling is 2 gibibytes (2,147,483,648 bytes, about 2.15 gigabytes). The default is lower because standard Telegram accounts have a provider part-count limit. Operators can configure a smaller limit.
+
+The staging stack transferred and downloaded two concurrent 2 gibibyte files with a simulated Telegram provider. Live Telegram delivery at the default maximum still requires hosted verification.
+
 ## Try the web app
 
 The isolated preview uses generated accounts and metadata. It needs no Telegram account, Redis or external database. Provider traffic is blocked, so it cannot complete real Telegram uploads or downloads.
@@ -79,10 +85,10 @@ Linux is the reference deployment environment. Windows is supported for local de
 
 ## Use the Python SDK
 
-From the repository root:
+Install the released SDK from PyPI:
 
 ```bash
-python -m pip install -e ./sdk/python
+python -m pip install telestore==0.2.2
 ```
 
 Set your deployment URL and API key in your process environment, then:
