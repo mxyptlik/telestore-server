@@ -1,0 +1,112 @@
+name: SDK PyPI publication
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag (blank selects the latest release)
+        required: false
+        type: string
+      publish:
+        description: Publish the verified distributions to PyPI
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-pypi-publication
+  cancel-in-progress: false
+
+jobs:
+  verify-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve published release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$REQUESTED_TAG"
+          if [[ -z "$tag" ]]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          fi
+          if [[ ! "$tag" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo 'Supply a versioned release tag such as v0.2.1.' >&2
+            exit 1
+          fi
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .draft) != false ]]; then
+            echo 'The selected release is not published.' >&2
+            exit 1
+          fi
+          printf 'tag=%s\nversion=%s\n' "$tag" "${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source version and run SDK tests
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          project = tomllib.loads(Path('pyproject.toml').read_text())['project']
+          if project['name'] != 'telestore' or project['version'] != os.environ['RELEASE_VERSION']:
+              raise SystemExit('The package metadata does not match the selected release.')
+          PY
+          python -m pip install -e '.[dev]' 'twine>=7,<8'
+          python -m pytest -q
+
+      - name: Download and verify the published distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          wheel="telestore-$RELEASE_VERSION-py3-none-any.whl"
+          sdist="telestore-$RELEASE_VERSION.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$wheel" --pattern "$sdist" --pattern 'SHA256SUMS.txt' --dir release
+          (
+            cd release
+            sha256sum "$wheel" "$sdist" | sort > actual.sha256
+            tr -d '\r' < SHA256SUMS.txt | sort > expected.sha256
+            diff -u expected.sha256 actual.sha256
+          )
+          python -m twine check --strict "release/$wheel" "release/$sdist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-sdk-distributions
+          path: |
+            release/*.whl
+            release/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: verify-release
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sdk-distributions
+          path: dist/
+      - name: Publish to PyPI using Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

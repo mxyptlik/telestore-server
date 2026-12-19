@@ -1,38 +1,48 @@
 # TeleStore Python SDK
 
-A synchronous Python client for TeleStore file storage. Upload, list, download, share and recover files from your own TeleStore deployment.
+[![PyPI](https://img.shields.io/pypi/v/telestore)](https://pypi.org/project/telestore/)
+[![Python](https://img.shields.io/pypi/pyversions/telestore)](https://pypi.org/project/telestore/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/mxyptlik/telestore-python/blob/main/LICENSE)
 
-Python 3.10 or newer is required by the patched HTTP dependencies.
+The official Python client for [TeleStore](https://github.com/mxyptlik/telestore-server), a self-hostable file-storage service. Add uploads, downloads, sharing links and trash recovery to your application with a few lines of Python, backed by your own TeleStore deployment.
 
-[Project](https://github.com/mxyptlik/telestore-server) · [Self-hosting](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/SELF_HOSTING.md) · [Issues](https://github.com/mxyptlik/telestore-python/issues)
+[TeleStore server](https://github.com/mxyptlik/telestore-server) · [Self-hosting guide](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/SELF_HOSTING.md) · [Releases](https://github.com/mxyptlik/telestore-python/releases) · [Issues](https://github.com/mxyptlik/telestore-python/issues)
 
-## Install SDK 0.2.2
+## What is TeleStore?
+
+TeleStore is a personal and developer file store you run yourself. Its web app lets people upload, organize, search, preview, share and restore files. Its API, and this SDK, give your application the same capabilities. Django manages accounts, metadata and access control; file contents are stored in Telegram channels that your deployment controls.
+
+With this SDK you can:
+
+- **Upload** paths, bytes or file objects up to 2 GiB, in the foreground or as background jobs.
+- **Resume** large uploads after a dropped connection, without sending finished chunks again.
+- **Download** to memory or stream to disk, with resumable `.part` files for large files.
+- **List** every file the account owns, page by page.
+- **Share** files through revocable public links with optional expiry, and make them private again.
+- **Recover** deleted files from trash and inspect stored replicas.
+- **Handle failures** with typed exceptions that keep the IDs you need to resume instead of re-uploading.
+
+Files are private by default. The SDK is synchronous, depends on `requests` and `requests-toolbelt`, and needs Python 3.10 or newer.
+
+## Install
 
 ```bash
-python -m pip install telestore==0.2.2
+python -m pip install telestore
 ```
 
-To install the same wheel from the public GitHub release:
+To pin the current release, use `telestore==0.2.3`. The same wheel, a source archive and SHA-256 checksums are attached to the [v0.2.3 GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.3):
 
 ```bash
-python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl"
+python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.3/telestore-0.2.3-py3-none-any.whl"
 ```
 
-The [GitHub release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.2) also includes the source archive and SHA-256 checksums.
+To install from a checkout, run `python -m pip install .` in this repository, or `python -m pip install ./sdk/python` from the server repository.
 
-## Install from source
+## Quickstart
 
-From the repository root:
-
-```bash
-python -m pip install .
-```
-
-From the server checkout, use `python -m pip install ./sdk/python`. The backend reference environment uses Python 3.11.
-
-## First upload
-
-Create an API key in your deployment and set `TELESTORE_API_KEY` and `TELESTORE_BASE_URL` in your process environment.
+1. Sign in to your TeleStore deployment, open **API keys** and create a key.
+2. Set `TELESTORE_API_KEY` and `TELESTORE_BASE_URL` (the origin of your deployment, for example `https://files.example.com`) in your environment.
+3. Upload and fetch a file:
 
 ```python
 import os
@@ -43,29 +53,43 @@ with TeleStoreClient(
     base_url=os.environ["TELESTORE_BASE_URL"],
 ) as client:
     uploaded = client.upload("photo.jpg")
+    print(uploaded.file_id, uploaded.size_bytes, uploaded.mime_type)
+
     client.download(uploaded.file_id, destination="saved-photo.jpg")
 ```
 
-The example reads environment variables in your code; the client does not load `.env` files automatically. Always specify your deployment URL when self-hosting. Files are private unless you explicitly share them; a returned download URL alone does not grant anonymous access.
+Always pass `base_url`. The client does not read environment variables or `.env` files by itself; the example reads them explicitly. Store `file_id` in your own database to retrieve the file later.
 
-## Uploads and background jobs
+## Uploads
 
-`upload(source, filename=None)` accepts a path, bytes or a file-like object and returns an `UploadedFile`. If processing is queued, it polls until completion or failure.
+`upload(source, filename=None)` accepts a path, bytes or a binary file object. It returns an `UploadedFile` once the file is stored, polling the server if processing is queued.
 
 ```python
 uploaded = client.upload("report.pdf")
+uploaded = client.upload(b"hello", filename="hello.txt")
+uploaded = client.upload_text("Meeting notes", filename="notes.txt")
+uploaded = client.upload_json({"project": "Launch"}, filename="project.json")
+uploaded = client.upload_image("avatar.png")        # raises UploadError for non-images
+uploaded = client.url_upload("https://example.com/brochure.pdf")
+```
+
+`url_upload()` downloads the URL in your process, stages it in a temporary file and then uploads it.
+
+### Background jobs
+
+```python
 job = client.upload_async("video.mp4")
 status = client.get_upload_status(job["task_id"])
 finished = client.wait_for_upload(job["task_id"])
 ```
 
-`upload_async()` submits a background server job. Retry eligible failed staged jobs with `client.retry_upload(upload_id)` without resending the source. Upload errors can include `task_id` and `upload_id` for inspection. On a server that supports upload idempotency, call `client.get_upload_request_status(error.idempotency_key)` after a connection interruption. To replay the request, reuse that UUID, filename and bytes with the creating API key. Additional helpers include `upload_text()`, `upload_json()` and `upload_image()`.
+`upload_async()` returns as soon as the server accepts the job. Save `task_id`: if waiting times out, wait on the same task instead of uploading again. Retry an eligible failed staged job with `client.retry_upload(upload_id)`; the server reuses its staged bytes, so the source is not resent.
 
-The client checks the application ceiling of 2 gibibytes (2,147,483,648 bytes, about 2.15 gigabytes). Standard deployments default to 2,000 mebibytes (2,097,152,000 bytes, about 2.10 gigabytes) because of the Telegram part-count limit. Operators can configure a lower limit. A smaller deployment limit is reported as an `UploadError`.
+If the connection drops before a response arrives, the raised `UploadError` carries an `idempotency_key`. On servers that support upload idempotency, `client.get_upload_request_status(error.idempotency_key)` finds the job that request created. To replay it, reuse that UUID with the same filename, bytes and API key.
 
-### Resumable uploads on hosted servers
+### Resumable uploads
 
-For large files or slow connections use the resumable API introduced in SDK 0.2.2 and supported by current servers. Each request sends at most 8 MiB by default; set a smaller `chunk_size` in bytes when needed. The SDK computes a SHA-256 fingerprint before creating the receipt and checks the server's authoritative offset after an interrupted chunk.
+For large files, slow connections or hosts with request time limits, the resumable methods send the file in chunks of at most 8 MiB (set a smaller `chunk_size` in bytes if needed). The SDK computes a SHA-256 fingerprint first and, after an interrupted chunk, continues from the offset the server reports.
 
 ```python
 from uuid import uuid4
@@ -75,59 +99,123 @@ job = client.upload_resumable_async("video.mp4", idempotency_key=request_key)
 finished = client.wait_for_upload(job["task_id"])
 ```
 
-Call `upload_resumable()` instead to wait for storage completion automatically. If the upload is interrupted, reopen the same source using the same filename, API key and request UUID. The server checks its content digest and resumes the receipt or returns the already accepted job. An expired receipt is reported as an error; check the request's job status before intentionally opening a new upload with a new UUID. Existing `upload()` and `upload_async()` retain their multipart behavior. Resumable methods require seekable binary inputs.
+`upload_resumable()` does the same and waits for completion. After an interruption, call it again with the same source, filename, API key and request UUID: the server verifies the content digest and resumes the receipt or returns the job it already accepted. Resumable methods need seekable binary input. An expired receipt is reported as an error; check the request's job status before starting a new upload with a new UUID.
 
-Upload timeouts and polling are configurable:
+### Size limits
 
-```python
-client = TeleStoreClient(
-    api_key=os.environ["TELESTORE_API_KEY"],
-    base_url=os.environ["TELESTORE_BASE_URL"],
-    timeout=120,
-    poll_interval=2,
-    upload_wait_timeout=600,
-)
-```
-
-`upload_wait_timeout=None` waits indefinitely. Polling delays stay within the configured wait budget, and each HTTP request uses `timeout`. A malformed acceptance response preserves the `idempotency_key`. Errors during polling preserve the `task_id`. Use the context manager or call `client.close()` when finished.
+The client rejects files above the application ceiling of 2 GiB (2,147,483,648 bytes) with `FileSizeError`. Standard deployments default to 2,000 MiB (2,097,152,000 bytes) because of Telegram's part-count limit, and operators can set a lower limit. A deployment limit below the file size is reported as `UploadError`.
 
 ## Downloads
 
 ```python
-content = client.download(file_id)
-path = client.download(file_id, destination="downloads/file.bin")
+content = client.download(file_id)                                   # bytes in memory
+path = client.download(file_id, destination="downloads/file.bin")    # streamed to disk
 path = client.download(file_id, destination="downloads/file.bin", resume=True)
 text = client.download_text(file_id)
 data = client.download_json(file_id)
 ```
 
-Passing a destination streams to disk. Without one, the returned bytes are held in memory. Resumable downloads retain a `.part` file after interruption, validate the server's range response and replace the destination after completion.
+Pass a destination for large files so they stream with bounded memory. With `resume=True`, an interrupted download keeps a `.part` file; call again to continue. The SDK validates the server's range response and replaces the destination only after completion.
 
-## Files and sharing
+## Listing files
 
 ```python
-files = client.list_files()
-ids = client.list_file_ids()
-shared = client.share(file_id, expires_in_seconds=3600)
-client.make_private(file_id)
+for item in client.iter_files(page_size=100):   # one page per request
+    print(item["file_id"], item["original_filename"])
+
+files = client.list_files()       # every file, as a list of dictionaries
+ids = client.list_file_ids()      # just the file IDs
 ```
 
-Omitting `expires_in_seconds` creates sharing without an expiry until revoked. Share links grant access to whoever holds them. `get_url(file_id, mode="view")` and `get_url(file_id, mode="download")` construct URLs; they do not change sharing or authentication requirements.
+## Sharing
+
+```python
+shared = client.share(file_id, expires_in_seconds=3600)
+print(shared["share_view_url"], shared["share_download_url"])
+
+client.make_private(file_id)      # revoke public access
+```
+
+Omit `expires_in_seconds` for a link that works until revoked. Anyone holding a share link can open the file. `get_url(file_id, mode="view")` and `get_url(file_id, mode="download")` only build URLs locally: they do not make a file public, and opening them still requires your API key or an active share.
 
 ## Trash and replicas
 
 ```python
-client.delete(file_id)                  # Move to Trash; returns None.
-page = client.list_trash()
-restored = client.restore(file_id)      # Restored file remains private.
+client.delete(file_id)                  # move to trash; returns None
+page = client.list_trash()              # use list_trash(after=page["next_cursor"]) for more
+restored = client.restore(file_id)      # restored files are private
 replicas = client.list_replicas(file_id)
 ```
 
-Use `list_trash(after=cursor)` for subsequent pages. The file owner can restore within the configured recovery window (60 days by default). `delete_replica(file_id, replica_id)` is subject to ownership and verified-survivor checks. `permanently_delete(file_id)` is irreversible and only succeeds when retention and deployment policy permit it. See the [recovery guide](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/BACKUP_RECOVERY.md).
+Owners can restore within the deployment's recovery window (60 days by default). `delete_replica(file_id, replica_id)` is refused unless a verified copy survives. `permanently_delete(file_id)` is irreversible and only succeeds when retention and deployment policy allow it. See the [backup and recovery guide](https://github.com/mxyptlik/telestore-server/blob/main/docs/guides/BACKUP_RECOVERY.md).
+
+## Configuration
+
+```python
+client = TeleStoreClient(
+    api_key=os.environ["TELESTORE_API_KEY"],
+    base_url=os.environ["TELESTORE_BASE_URL"],
+    timeout=120,              # seconds for each HTTP request
+    poll_interval=2,          # minimum seconds between upload status checks
+    upload_wait_timeout=600,  # seconds to wait for storage; None waits indefinitely
+)
+```
+
+The client reuses one HTTP connection pool and sends the key in the `x-api-key` header. Use it as a context manager, or call `client.close()` when finished. Polling honours the server's suggested delay within your wait budget.
 
 ## Errors
 
-Catch `TeleStoreError` for SDK failures, or use the more specific `AuthenticationError`, `FeatureDisabledError`, `UploadError`, `DownloadError`, `FileSizeError`, `FileNotFoundError` and `ServerError` classes. Disabled operations are deployment policy; repeatedly retrying them does not enable access.
+Every SDK exception inherits from `TeleStoreError`.
+
+| Exception | Raised when |
+|---|---|
+| `AuthenticationError` | The API key is missing, invalid or revoked. |
+| `FeatureDisabledError` | The deployment has disabled this capability; `.feature` names it. Retrying does not help. |
+| `FileSizeError` | The file exceeds the 2 GiB client ceiling. |
+| `UploadError` | An upload, listing or job could not complete. Carries `.task_id`, `.upload_id` and `.idempotency_key` when known. |
+| `DownloadError` | A download could not complete. |
+| `FileNotFoundError` | The file does not exist or is not yours. |
+| `ServerError` | The server returned a 5xx error. |
+
+```python
+from telestore import FileSizeError, UploadError
+
+try:
+    uploaded = client.upload("archive.zip")
+except FileSizeError:
+    print("Choose a file under 2 GiB")
+except UploadError as error:
+    if error.task_id:
+        uploaded = client.wait_for_upload(error.task_id)  # resume waiting, don't re-upload
+    else:
+        raise
+```
+
+## API at a glance
+
+| Method | Returns |
+|---|---|
+| `upload(source, filename=None)` | `UploadedFile` |
+| `upload_async(source, filename=None, *, idempotency_key=None)` | job `dict` with `task_id` |
+| `upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=8 MiB)` | `UploadedFile` |
+| `upload_resumable_async(...)` | job `dict` |
+| `upload_text(text, filename="file.txt", encoding="utf-8")` | `UploadedFile` |
+| `upload_json(data, filename="data.json")` | `UploadedFile` |
+| `upload_image(source, filename=None)` | `UploadedFile` |
+| `url_upload(url, filename=None)` | `UploadedFile` |
+| `get_upload_status(task_id)` / `wait_for_upload(task_id)` | status `dict` / `UploadedFile` |
+| `get_upload_request_status(idempotency_key)` / `retry_upload(upload_id)` | `dict` |
+| `download(file_id, destination=None, *, resume=False)` | `bytes` or `Path` |
+| `download_text(file_id)` / `download_json(file_id)` | `str` / `dict` |
+| `list_files(ids_only=False)` / `iter_files(page_size=100)` / `list_file_ids()` | `list` / iterator / `list[str]` |
+| `get_url(file_id, mode="view")` | `str` |
+| `share(file_id, expires_in_seconds=None)` / `make_private(file_id)` | `dict` |
+| `delete(file_id)` | `None` |
+| `list_trash(after=None)` / `restore(file_id)` / `permanently_delete(file_id)` | `dict` |
+| `list_replicas(file_id)` / `delete_replica(file_id, replica_id)` | `dict` |
+| `close()` | `None` |
+
+`UploadedFile` is a dataclass with `file_id`, `original_filename`, `size_bytes`, `mime_type`, `view_url` and `download_url`.
 
 ## Development
 
@@ -138,9 +226,9 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-The SDK suite uses mocked HTTP and needs no Telegram account, Redis or running backend. A manual listing example is in [examples/list_files.py](examples/list_files.py). It connects to the deployment you supply and is separate from the automated tests.
+The test suite mocks HTTP and needs no Telegram account, Redis or running server. [examples/list_files.py](https://github.com/mxyptlik/telestore-python/blob/main/examples/list_files.py) is a manual example that connects to the deployment you configure.
 
-Public imports and flat client methods remain compatible; no MCP server or resource-namespace redesign is included. Please follow the [SDK contribution workflow](CONTRIBUTING.md) when proposing API changes.
+Public imports and the flat client methods are kept backward compatible. Please follow the [contribution workflow](https://github.com/mxyptlik/telestore-python/blob/main/CONTRIBUTING.md) when proposing API changes, and see [RELEASING.md](https://github.com/mxyptlik/telestore-python/blob/main/RELEASING.md) for how releases reach PyPI.
 
 ## Project credits and maintainers
 
@@ -151,4 +239,4 @@ Both maintain the project and review community contributions.
 
 ## License
 
-[MIT](LICENSE). The SDK uses the same licence as the project.
+[MIT](https://github.com/mxyptlik/telestore-python/blob/main/LICENSE). TeleStore is an independent project and is not affiliated with Telegram.
