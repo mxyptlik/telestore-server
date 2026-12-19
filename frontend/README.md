@@ -1,6 +1,6 @@
 # TeleStore web app
 
-The React/TypeScript frontend for TeleStore: public website, developer documentation, customer file manager and deployment-owner console. This is the repository's only web frontend.
+The React/TypeScript frontend for TeleStore: the public website, the developer documentation at `/docs/` (Python SDK guide, SDK reference, self-hosting and contributing), the customer file manager and the deployment-owner console. This is the repository's only web frontend.
 
 [Project overview](../README.md) · [Contributing](../CONTRIBUTING.md) · [UI implementation guide](../docs/development/FRONTEND.md)
 
@@ -33,7 +33,7 @@ Vite defaults to port 5173. API proxy paths are defined in [vite.config.js](vite
 
 Copy [.env.example](.env.example) to `.env.local` for public frontend configuration:
 
-- `VITE_REPOSITORY_URL`: repository linked by the developer pages; defaults to `https://github.com/mxyptlik/TeleStore`.
+- `VITE_REPOSITORY_URL`: repository linked by the developer pages; defaults to `https://github.com/mxyptlik/telestore-server`.
 - `VITE_GOOGLE_CLIENT_ID`: optional public OAuth client ID; must match the backend configuration.
 
 Vite variables are bundled into browser assets. Server credentials belong in the backend environment.

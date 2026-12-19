@@ -12,16 +12,15 @@ class UploadedFile:
     Attributes
     ----------
     file_id:
-        Opaque identifier assigned by TeleStore (may be a Telegram ``file_id``
-        string or a Telegram ``message_id`` integer stored as a string for
-        files larger than 50 MB).  Treat it as a secret — view/download URLs
-        are publicly accessible to anyone who knows the ``file_id``.
+        Opaque identifier assigned by TeleStore. Store it to retrieve, share
+        or delete the file later.
     view_url:
-        URL that serves the file inline (for use in ``<img>``, ``<video>``,
-        ``<iframe>``, etc.).  No authentication required.
+        URL that serves the file inline. Files are private by default, so the
+        URL requires the owner's API key or session unless the file has been
+        shared with :meth:`TeleStoreClient.share`.
     download_url:
-        URL that serves the file as an attachment (triggers a browser download
-        prompt).  No authentication required.
+        URL that serves the file as an attachment. The same access rules as
+        ``view_url`` apply.
     original_filename:
         The filename that was used when uploading the file.
     size_bytes:

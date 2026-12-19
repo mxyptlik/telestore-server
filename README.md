@@ -2,24 +2,41 @@
 
 ![TeleStore](frontend/public/brand/logo-wordmark.svg)
 
-A home for your files, with a Python SDK for your applications.
+**A home for your files, with a Python SDK for your applications.**
 
-TeleStore is a self-hostable file-storage application. Upload, organize, search, download and share files through the web app, or integrate the same storage capabilities into your product with the SDK. Django manages accounts, metadata and access; Telegram channels hold file contents.
+[![SDK on PyPI](https://img.shields.io/pypi/v/telestore?label=python%20sdk)](https://pypi.org/project/telestore/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Get started](#try-the-web-app) · [Self-host](docs/guides/SELF_HOSTING.md) · [Python SDK](https://github.com/mxyptlik/telestore-python) · [Documentation](docs/README.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/mxyptlik/telestore-server/issues)
+TeleStore is a self-hostable file-storage service. People use its web app to upload, organize, find, preview, share and restore their files. Developers connect their own products to the same storage through the [`telestore` Python SDK](https://pypi.org/project/telestore/). Deployment owners run it all from a separate console. Django manages accounts, metadata and access control; file contents are stored in Telegram channels that the deployment controls.
 
-## What you can do
+[Try it locally](#try-the-web-app) · [Self-host](docs/guides/SELF_HOSTING.md) · [Python SDK](#use-the-python-sdk) · [Documentation](docs/README.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/mxyptlik/telestore-server/issues)
 
-- Upload files with resumable browser transfers and background processing.
-- Browse, search, rename, move and star files; organize them into folders.
-- Keep files private or create revocable sharing links with optional expiry.
-- Download files with streaming and HTTP range support.
-- Restore files from Trash within the configured recovery window.
-- Manage your profile, password, sessions, storage activity and API keys.
-- Connect your application using the synchronous Python SDK.
-- Operate your deployment through an owner console with recorded usage, transfer activity, incidents and backup controls.
+## What's inside
 
-See the [durability test results](docs/planning/revamp/DURABILITY-CASES.md) and [remaining hosted-release work](docs/planning/revamp/TODO.md#december-16-release-gates).
+### The web app, for everyone storing files
+
+A quiet file manager built with React and TypeScript, with light and dark themes and keyboard-accessible controls.
+
+- **Upload** from the browser, with an upload tray, resumable transfers and background processing for large files.
+- **Organize** files into folders; rename, move and star them.
+- **Find** anything with search, file-type filters, sorting, and grid or list views.
+- **Inspect** a file's details, preview images, copy its ID and download it.
+- **Share** a file through a revocable public link with optional expiry. Everything is private until you share it.
+- **Recover** deleted files from the Recycle Bin within the deployment's recovery window (60 days by default).
+- **See your storage** with usage by file type, files added over the last 30 days and recent additions.
+- **Manage your account**: profile, password, active sessions, preferences, email password recovery and API keys.
+
+### The Python SDK, for developers
+
+`pip install telestore` gives your application uploads up to 2 GiB, resumable uploads and downloads, background jobs, listing, sharing links, trash recovery and typed errors that keep the IDs needed to resume. The in-app documentation at `/docs/` has a quickstart, task guides and a full method reference. See [Use the Python SDK](#use-the-python-sdk).
+
+### The owner console, for whoever runs the deployment
+
+A separate console at `/owner/`, available only to superusers, shows recorded accounts and signups, storage and upload activity, downloads, application traffic, service heartbeats and open incidents. It can retry failed transfers and start or review database backups. Figures come from collected data, never sample metrics.
+
+### Built for reliability
+
+Uploads move through distinct, recorded states (accepted, confirmed by the provider, stored) and the UI shows the real state. Transfers run on Celery workers with durable staging, so they survive restarts and can be retried without re-uploading. Files can be replicated to backup channels, and database backups are a separate recovery path. See the [system design](docs/architecture/SYSTEM_DESIGN.md), [durability test results](docs/planning/revamp/DURABILITY-CASES.md) and [remaining hosted-release work](docs/planning/revamp/TODO.md#december-16-release-gates).
 
 ## File size limits
 
@@ -85,11 +102,13 @@ Linux is the reference deployment environment. Windows is supported for local de
 
 ## Use the Python SDK
 
-Install the released SDK from PyPI:
+Install the current release from [PyPI](https://pypi.org/project/telestore/) (0.2.3):
 
 ```bash
-python -m pip install telestore==0.2.2
+python -m pip install telestore
 ```
+
+Create an API key under **API keys** in the web app.
 
 Set your deployment URL and API key in your process environment, then:
 
@@ -105,7 +124,7 @@ with TeleStoreClient(
     client.download(uploaded.file_id, destination="saved-report.pdf")
 ```
 
-Files are private by default. See the [SDK README](sdk/python/README.md) for resumable and background uploads, sharing, streaming downloads and recovery. The server checkout includes the SDK and its tests for contract verification. The [SDK 0.2.2 release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.2) provides a wheel, source archive and SHA-256 checksums.
+Files are private by default. The [SDK README](sdk/python/README.md) and the in-app `/docs/` pages cover resumable and background uploads, sharing, streaming downloads, recovery, error handling and the full method reference. The server checkout includes the SDK and its tests for contract verification. The [SDK 0.2.3 release](https://github.com/mxyptlik/telestore-python/releases/tag/v0.2.3) provides a wheel, source archive and SHA-256 checksums.
 
 ## Repository layout
 

@@ -49,7 +49,7 @@ state and has one owner process.
 
 API uploads return HTTP 202 with a task ID by default, including small files. Pass a UUID in the `Idempotency-Key` header to recover the same job by resending the same filename and bytes with the creating API key. The Python SDK supplies this header and waits for the result from its synchronous `upload()` method. If the request is interrupted, reuse the exception’s `idempotency_key` with the same input.
 
-For hosted gateways with a request-body deadline, use SDK 0.2.2's `upload_resumable()` or `upload_resumable_async()`. Persist the request UUID before submitting the same seekable file, and use smaller chunks for slow connections. The API uses the same creating key and request UUID for initial receipt creation and durable job recovery:
+For hosted gateways with a request-body deadline, use `upload_resumable()` or `upload_resumable_async()` (SDK 0.2.2 and later). Persist the request UUID before submitting the same seekable file, and use smaller chunks for slow connections. The API uses the same creating key and request UUID for initial receipt creation and durable job recovery:
 
 | Request | Contract |
 | --- | --- |

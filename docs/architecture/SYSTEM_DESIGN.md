@@ -684,8 +684,8 @@ hashing is explicitly deferred.
     current XHR uploads can wait indefinitely and a selection starts every file at once.
 14. Add transient-error retry with exponential backoff and jitter to SDK upload polling;
     one temporary status failure currently aborts the wait.
-15. Reconcile SDK release metadata: package metadata reports 0.2.0 while the importable
-    `__version__` and some web documentation still report 0.1.0.
+15. Resolved: SDK package metadata, `__version__`, the PyPI release and the web
+    documentation all report 0.2.3.
 16. Expand browser end-to-end/accessibility tests beyond the current focused component
     tests, including menus, keyboard operation, session expiry, upload cancellation,
     sharing, and real backend integration.

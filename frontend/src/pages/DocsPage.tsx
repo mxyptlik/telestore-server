@@ -7,7 +7,12 @@ import Brand from '../components/Brand';
 import { PROJECT_ISSUES_URL, REPOSITORY_URL } from '../lib/project';
 import './docs.css';
 
-const SDK_INSTALL_COMMAND = 'python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl#sha256=63240cf10508c20800e2034935a9d896d626f56a8ab65b596cabf1db24eedf4d"';
+const SDK_VERSION = '0.2.3';
+const SDK_INSTALL_COMMAND = `python -m pip install telestore==${SDK_VERSION}`;
+const SDK_WHEEL_INSTALL_COMMAND = `python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v${SDK_VERSION}/telestore-${SDK_VERSION}-py3-none-any.whl#sha256=7a26d6c25cd2461d61fc4a1861872633ead13463dd2fff19348f9b4747d9d0ba"`;
+const SDK_PYPI_URL = 'https://pypi.org/project/telestore/';
+const SDK_REPOSITORY_URL = 'https://github.com/mxyptlik/telestore-python';
+const CHECKOUT_DIRECTORY = REPOSITORY_URL.split('/').pop() || 'telestore-server';
 
 const topics = [
   { id: 'quickstart', label: 'Quickstart', description: 'Upload your first file.' },
@@ -25,6 +30,7 @@ const topics = [
     label: 'Handle errors',
     description: 'Recover without sending the same file again.',
   },
+  { id: 'reference', label: 'SDK reference', description: 'Every client method, option and return value.' },
   { id: 'self-host', label: 'Self-host TeleStore', description: 'Run the backend and web app on your infrastructure.' },
   { id: 'contributing', label: 'Contributing', description: 'Work on TeleStore, report issues and propose changes.' },
 ];
@@ -91,7 +97,7 @@ function Topic({ topic }: { topic: string }) {
         </Section>
         <Section title="Get the code">
           <Code language="bash">{`git clone ${REPOSITORY_URL}.git
-cd TeleStore
+cd ${CHECKOUT_DIRECTORY}
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -191,12 +197,83 @@ npm run build`}</Code>
           <a href={`${REPOSITORY_URL}/pulls`} target="_blank" rel="noopener noreferrer">View pull requests</a>
         </Section>
       </>;
+    case 'reference':
+      return (
+        <>
+          <Section title="Client">
+            <Code>{`TeleStoreClient(api_key, base_url, timeout=120, poll_interval=2, upload_wait_timeout=600)`}</Code>
+            <p>Sends your API key with every request. Use it as a context manager, or call close() when finished.</p>
+          </Section>
+          <Section title="Upload">
+            <dl className="docs-definitions">
+              <dt>upload(source, filename=None)</dt>
+              <dd>Upload a path, bytes or binary file object and wait for storage. Returns UploadedFile.</dd>
+              <dt>upload_async(source, filename=None)</dt>
+              <dd>Submit a background job and return its task_id without waiting.</dd>
+              <dt>upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=8 MiB)</dt>
+              <dd>Send a seekable file in bounded chunks, resume after interruption and wait for storage.</dd>
+              <dt>upload_resumable_async(...)</dt>
+              <dd>As upload_resumable, but returns the job without waiting.</dd>
+              <dt>upload_text, upload_json, upload_image</dt>
+              <dd>Convenience uploads for text, a dictionary saved as JSON, and content checked to be an image.</dd>
+              <dt>url_upload(url, filename=None)</dt>
+              <dd>Fetch a remote URL in your process and upload its content.</dd>
+            </dl>
+          </Section>
+          <Section title="Track uploads">
+            <dl className="docs-definitions">
+              <dt>get_upload_status(task_id)</dt>
+              <dd>Current state of a background job.</dd>
+              <dt>wait_for_upload(task_id)</dt>
+              <dd>Poll until the job finishes. Returns UploadedFile.</dd>
+              <dt>get_upload_request_status(idempotency_key)</dt>
+              <dd>Find the job created by an interrupted request.</dd>
+              <dt>retry_upload(upload_id)</dt>
+              <dd>Retry an eligible failed job from its staged bytes.</dd>
+            </dl>
+          </Section>
+          <Section title="Files and downloads">
+            <dl className="docs-definitions">
+              <dt>list_files(ids_only=False), iter_files(page_size=100), list_file_ids()</dt>
+              <dd>List the files owned by the key's account.</dd>
+              <dt>download(file_id, destination=None, *, resume=False)</dt>
+              <dd>Return bytes, or stream to a path and return the Path.</dd>
+              <dt>download_text(file_id), download_json(file_id)</dt>
+              <dd>Decode a stored text or JSON file.</dd>
+              <dt>get_url(file_id, mode=&quot;view&quot;)</dt>
+              <dd>Build a view or download URL locally. It does not change access.</dd>
+            </dl>
+          </Section>
+          <Section title="Sharing and recovery">
+            <dl className="docs-definitions">
+              <dt>share(file_id, expires_in_seconds=None), make_private(file_id)</dt>
+              <dd>Create or revoke a public link.</dd>
+              <dt>delete(file_id), list_trash(after=None), restore(file_id)</dt>
+              <dd>Move to trash, page through it and restore privately.</dd>
+              <dt>list_replicas(file_id), delete_replica(file_id, replica_id)</dt>
+              <dd>Inspect stored copies and remove an extra one when a verified copy survives.</dd>
+              <dt>permanently_delete(file_id)</dt>
+              <dd>Irreversibly erase a trashed file when retention policy allows.</dd>
+            </dl>
+          </Section>
+          <Section title="UploadedFile">
+            <p>file_id, original_filename, size_bytes, mime_type, view_url and download_url. The URLs still require your key or a share link.</p>
+            <Link to="/docs/client-library/?topic=errors">
+              Exceptions <ArrowRight size={15} />
+            </Link>
+          </Section>
+        </>
+      );
     case 'installation':
       return (
         <>
-          <Section title="From the public SDK release">
-            <p>With Python 3.10 or newer, install the verified wheel for SDK 0.2.2.</p>
+          <Section title="From PyPI">
+            <p>With Python 3.10 or newer, install SDK {SDK_VERSION} from <a href={SDK_PYPI_URL} target="_blank" rel="noopener noreferrer">PyPI</a>.</p>
             <Code language="shell">{SDK_INSTALL_COMMAND}</Code>
+          </Section>
+          <Section title="From the verified GitHub release">
+            <p>To pin the exact wheel by its SHA-256 digest, install it from the <a href={`${SDK_REPOSITORY_URL}/releases/tag/v${SDK_VERSION}`} target="_blank" rel="noopener noreferrer">GitHub release</a>, which also includes the source archive and checksums.</p>
+            <Code language="shell">{SDK_WHEEL_INSTALL_COMMAND}</Code>
           </Section>
           <Section title="From a server checkout">
             <Code language="shell">{'python -m pip install ./sdk/python'}</Code>
@@ -227,7 +304,18 @@ npm run build`}</Code>
               URL is the origin of your TeleStore deployment.
             </p>
             <Code>{clientCode}</Code>
-            <p>Use the SDK on your server. Browser users sign in with their account session.</p>
+            <p>Use the SDK on your server. Browser users sign in with their account session. Always pass base_url: the client does not read the environment or .env files by itself.</p>
+          </Section>
+          <Section title="Tune timeouts and polling">
+            <Code>{`with TeleStoreClient(
+    api_key=os.environ["TELESTORE_API_KEY"],
+    base_url=os.environ["TELESTORE_BASE_URL"],
+    timeout=120,              # seconds per HTTP request
+    poll_interval=2,          # minimum seconds between status checks
+    upload_wait_timeout=600,  # None waits indefinitely
+) as client:
+    ...`}</Code>
+            <p>The context manager closes the connection pool. Without it, call client.close() when finished.</p>
           </Section>
           <Section title="Rotate a key">
             <p>
@@ -254,9 +342,15 @@ print(result.size_bytes)`}</Code>
             <Code>{`result = client.upload(b"Hello", filename="note.txt")
 result = client.upload_text("Hello", filename="note.txt")
 result = client.upload_json({"project": "Launch"})
+result = client.upload_image("avatar.png")  # rejects non-image content
 
 with open("archive.zip", "rb") as source:
     result = client.upload(source)`}</Code>
+            <p>Every upload returns an UploadedFile with file_id, original_filename, size_bytes, mime_type, view_url and download_url.</p>
+          </Section>
+          <Section title="Copy a file from a URL">
+            <Code>{`result = client.url_upload("https://example.com/report.pdf")`}</Code>
+            <p>The SDK fetches the URL in your process, stages it in a temporary file and uploads it to your deployment.</p>
           </Section>
           <Section title="Upload in the background">
             <Code>{`pending = client.upload_async("recording.mp4")
@@ -272,7 +366,7 @@ else:
             </p>
           </Section>
           <Section title="Resume a large or interrupted upload">
-            <p>Use the resumable methods in SDK 0.2.2 for slow connections or hosts with request time limits.</p>
+            <p>Use the resumable methods (SDK 0.2.2 or later) for slow connections or hosts with request time limits.</p>
             <Code>{`from uuid import uuid4
 
 request_key = str(uuid4())  # save this key before submitting
@@ -292,13 +386,19 @@ content = client.download(file_id)  # bytes
 path = client.download(file_id, destination="downloads/report.pdf")
 text = client.download_text(file_id)
 data = client.download_json(file_id)`}</Code>
-            <p>Use the method that matches your file type. Downloads use the client's API key.</p>
+            <p>Use the method that matches your file type. Downloads use the client's API key. Passing a destination streams to disk; without one the whole file is held in memory.</p>
+          </Section>
+          <Section title="Resume a large download">
+            <Code>{`path = client.download(file_id, destination="downloads/video.mp4", resume=True)`}</Code>
+            <p>An interrupted download keeps a .part file. Run the same call again to continue from where it stopped; the destination is replaced only after the download completes.</p>
           </Section>
           <Section title="Find your files">
-            <Code>{`for file in client.list_files():
+            <Code>{`for file in client.iter_files(page_size=100):
     print(file["file_id"], file["original_filename"])
 
+everything = client.list_files()
 file_ids = client.list_file_ids()`}</Code>
+            <p>iter_files fetches one page at a time, so it suits large libraries. list_files collects every page into a list.</p>
           </Section>
           <Section title="Build a URL">
             <Code>{`url = client.get_url(file_id, mode="download")`}</Code>
@@ -336,6 +436,14 @@ client.restore(file_id)`}</Code>
               deletion follow your deployment policy.
             </p>
           </Section>
+          <Section title="Review trash and copies">
+            <Code>{`page = client.list_trash()
+next_page = client.list_trash(after=page.get("next_cursor"))
+
+replicas = client.list_replicas(file_id)
+client.permanently_delete(file_id)  # irreversible; only when policy allows`}</Code>
+            <p>The default recovery window is 60 days. Deleting a replica with delete_replica is refused unless a verified copy survives.</p>
+          </Section>
         </>
       );
     case 'errors':
@@ -356,7 +464,8 @@ except FileSizeError:
 except ServerError:
     print("TeleStore is temporarily unavailable")
 except UploadError as error:
-    print(error)`}</Code>
+    # Keep these to resume instead of sending the file again.
+    print(error, error.task_id, error.upload_id, error.idempotency_key)`}</Code>
           </Section>
           <Section title="Resume a known upload">
             <Code>{`# A previous upload_async call already returned task_id.
@@ -366,6 +475,12 @@ result = client.wait_for_upload(task_id)`}</Code>
               A timeout does not mean the upload failed. Check the existing task before starting
               another upload.
             </p>
+            <Code>{`# The connection dropped before a task ID came back.
+status = client.get_upload_request_status(error.idempotency_key)
+
+# A staged job failed and is eligible for retry.
+client.retry_upload(error.upload_id)`}</Code>
+            <p>retry_upload reuses the bytes already staged on the server, so the source is not sent again.</p>
           </Section>
           <Section title="Exception reference">
             <dl className="docs-definitions">
@@ -375,6 +490,8 @@ result = client.wait_for_upload(task_id)`}</Code>
               <dd>The deployment has disabled this capability.</dd>
               <dt>UploadError / DownloadError</dt>
               <dd>The operation could not complete.</dd>
+              <dt>FileSizeError</dt>
+              <dd>The file is larger than the 2 GiB client ceiling.</dd>
               <dt>FileNotFoundError</dt>
               <dd>The requested file is unavailable.</dd>
               <dt>ServerError</dt>

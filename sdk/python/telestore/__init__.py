@@ -6,11 +6,15 @@ exception classes and the :class:`UploadedFile` dataclass.
 
 Example::
 
+    import os
     from telestore import TeleStoreClient
 
-    client = TeleStoreClient(api_key="sk-...")
-    result = client.upload("photo.jpg")
-    print(result.view_url)
+    with TeleStoreClient(
+        api_key=os.environ["TELESTORE_API_KEY"],
+        base_url=os.environ["TELESTORE_BASE_URL"],
+    ) as client:
+        result = client.upload("photo.jpg")
+        print(result.file_id)
 """
 
 from .client import TeleStoreClient
@@ -26,7 +30,7 @@ from .exceptions import (
 )
 from .models import UploadedFile
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 __all__ = [
     "TeleStoreClient",

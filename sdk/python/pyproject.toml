@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "telestore"
-version = "0.2.2"
-description = "Python client library for TeleStore — Telegram-backed file storage"
+version = "0.2.3"
+description = "Python SDK for TeleStore: upload, download, share and recover files in your self-hosted TeleStore storage"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-keywords = ["telegram", "file storage", "telestore", "cloud storage"]
+keywords = ["telestore", "file storage", "cloud storage", "self-hosted", "file upload", "resumable upload", "sdk", "telegram"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -19,7 +19,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Libraries :: Python Modules",
-    "Topic :: Internet :: File Transfer Protocol (FTP)",
+    "Topic :: Communications :: File Sharing",
+    "Topic :: Internet :: WWW/HTTP",
 ]
 dependencies = [
     "requests>=2.33,<3",
@@ -43,6 +44,8 @@ dev = [
 
 [project.urls]
 Homepage = "https://github.com/mxyptlik/telestore-python"
+Documentation = "https://github.com/mxyptlik/telestore-python#readme"
+"TeleStore server" = "https://github.com/mxyptlik/telestore-server"
 Repository = "https://github.com/mxyptlik/telestore-python"
 "Bug Tracker" = "https://github.com/mxyptlik/telestore-python/issues"
 

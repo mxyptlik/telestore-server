@@ -50,11 +50,26 @@ describe('public SDK documentation', () => {
     expect(screen.getByText(/python manage.py check_empty_launch/)).toBeVisible();
     expect(screen.getByRole('link', { name: 'Open the repository' })).toHaveAttribute('href', 'https://github.com/mxyptlik/telestore-server');
   });
-  it('shows the hash-pinned wheel for the current Python SDK release', () => {
+  it('installs the current SDK release from PyPI and offers the hash-pinned wheel', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=installation']}><DocsPage /></MemoryRouter>);
 
-    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.2/telestore-0.2.2-py3-none-any.whl#sha256=63240cf10508c20800e2034935a9d896d626f56a8ab65b596cabf1db24eedf4d"')).toBeVisible();
-    expect(screen.queryByText('python -m pip install telestore')).not.toBeInTheDocument();
+    expect(screen.getByText('python -m pip install telestore==0.2.3')).toBeVisible();
+    expect(screen.getByText('python -m pip install "https://github.com/mxyptlik/telestore-python/releases/download/v0.2.3/telestore-0.2.3-py3-none-any.whl#sha256=7a26d6c25cd2461d61fc4a1861872633ead13463dd2fff19348f9b4747d9d0ba"')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'PyPI' })).toHaveAttribute('href', 'https://pypi.org/project/telestore/');
+  });
+  it('lists every public SDK method in the reference without HTTP endpoints', () => {
+    render(<MemoryRouter initialEntries={['/docs/client-library/?topic=reference']}><DocsPage /></MemoryRouter>);
+
+    expect(screen.getByRole('heading', { level: 1, name: 'SDK reference' })).toBeVisible();
+    for (const method of ['upload_resumable(', 'url_upload(', 'iter_files(', 'retry_upload(', 'get_upload_request_status(', 'permanently_delete(']) {
+      expect(screen.getAllByText((text) => text.includes(method)).length).toBeGreaterThan(0);
+    }
+    expect(screen.queryByText(/\/files\//)).not.toBeInTheDocument();
+  });
+  it('uses the repository directory name in the self-hosting clone steps', () => {
+    render(<MemoryRouter initialEntries={['/docs/?topic=self-host']}><DocsPage /></MemoryRouter>);
+
+    expect(screen.getByText(/cd telestore-server/)).toBeVisible();
   });
   it('documents the resumable SDK upload and its original request key', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=upload']}><DocsPage /></MemoryRouter>);
