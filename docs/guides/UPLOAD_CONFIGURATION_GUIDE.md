@@ -41,7 +41,11 @@ Start the one process that owns this Telegram session with a threads pool:
 celery -A TeleStore worker -Q telegram-session -P threads -c 2
 ```
 
-Keep `-c` at or below `TELEGRAM_SESSION_TRANSFER_CONCURRENCY`. Do not run a second
+Keep `-c` at or below `TELEGRAM_SESSION_TRANSFER_CONCURRENCY`. The default stays at 2:
+FloodWait is now waited out correctly (see `TELEGRAM_FLOOD_WAIT_MAX_SECONDS`), but a
+higher value has not been measured against a real account. Raise it one step at a
+time while watching FloodWait warnings in the worker log. A pool of several Telegram
+user sessions is not implemented; one session file has one owner process. Do not run a second
 process with the same `TELEGRAM_SESSION_DIR`: the Telethon session file is SQLite
 state and has one owner process.
 
@@ -57,6 +61,24 @@ For hosted gateways with a request-body deadline, use `upload_resumable()` or `u
 | `HEAD /files/upload/api/resumable/{upload_id}/` | Returns HTTP 204 with `Upload-Offset`, `Upload-Length`, `Upload-Status`, `Upload-Chunk-Max-Bytes`, `Upload-SHA256`, and task/job IDs when accepted. |
 | `PATCH /files/upload/api/resumable/{upload_id}/` | Supply `Upload-Offset` and a bounded binary body of type `application/offset+octet-stream`. An offset conflict returns HTTP 409 with the authoritative receipt position. |
 | `POST /files/upload/api/resumable/{upload_id}/complete/` | Verifies exact size and SHA-256, then returns HTTP 202 with the durable job identity. A completed receipt returns the same job. |
+
+### Parallel chunks (protocol extension)
+
+Clients opt in by adding `"parallel": true` to the creation JSON. When `UPLOAD_RESUMABLE_PARALLEL_ENABLED` is on, the receipt (and every receipt response) reports `chunk_mode: "parallel"`, `supports_parallel_chunks`, `max_parallel_chunks`, `received_ranges` (merged `[start, end)` byte ranges, capped at 2,048 entries with a `truncated` flag) and `received_bytes`. Without the field, or with the switch off, the receipt stays `sequential` and behaves exactly as before, so SDK 0.2.2/0.2.3 and older browsers keep working unchanged.
+
+| Request | Parallel-receipt behaviour |
+| --- | --- |
+| `PATCH …/{upload_id}/` | Any offset inside the file, in any order. Bytes are written at their offset and the range is recorded durably (compare-and-swap on the receipt row, safe on SQLite and PostgreSQL). Re-sending a range already held returns HTTP 200 with `chunk: "duplicate"` and changes nothing. A partial overlap returns 409 `range_conflict`; a range another request is still writing returns 409 `range_in_flight` with `Retry-After`; more than `max_parallel_chunks` concurrent writes return 429 `too_many_parallel_chunks` with `Retry-After`. |
+| `GET …/{upload_id}/` | JSON receipt including `received_ranges`, so a client resumes by sending only the gaps. |
+| `GET /files/upload/resumable/` and `GET /files/upload/api/resumable/` | Unfinished receipts of the session (or of the API key) for “resume where you left off”. |
+| `DELETE …/{upload_id}/` | Discards an unaccepted receipt and its partial bytes (HTTP 204; 409 once accepted). |
+| `POST …/{upload_id}/complete/` | Accepted only when the ranges cover the whole file (409 `incomplete` with the ranges otherwise) and the SHA-256 matches. Browsers may send the digest here as `{"sha256": "…"}` instead of at creation, which lets them start sending before reading the whole file. |
+
+The web app and the next SDK release use an adaptive controller: start with 2 chunks in flight, add one while measured throughput improves by at least 10 %, step back when latency climbs without a gain, halve on a failure, timeout, 429 or 5xx (honouring `Retry-After`, otherwise exponential backoff with jitter), and size chunks to take about 2–5 seconds each within [1 MiB, `UPLOAD_RESUMABLE_CHUNK_MAX_BYTES`]. It never exceeds 6 or the server’s `max_parallel_chunks`.
+
+Server capacity: each chunk in flight holds one web worker thread. With the default gunicorn `gthread` setup (1 worker × 4 threads) keep `UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS` at 3 so one thread stays free for page and API requests; raise both together. The limit is per receipt, not per user: a user sending several files at once can occupy more threads. The web app shares one budget across all files in a tab; there is no server-side per-user cap yet.
+
+Measure changes with `python tools/bench_upload.py` (offline simulation) or `python tools/bench_upload.py live --base-url http://127.0.0.1:8000` against a server you run.
 
 Receipts are isolated by the creating API key, including keys owned by the same account. Reusing a UUID with a different file identity returns an idempotency conflict. A checksum failure resets the unaccepted receipt to offset zero without creating a send. An expired receipt returns HTTP 410 and cannot silently allocate another receipt with the same UUID. Check the accepted request status before intentionally starting a new upload. Browser receipts continue to require the owning session and CSRF protection.
 
@@ -74,6 +96,10 @@ Receipts are isolated by the creating API key, including keys owned by the same 
 | `UPLOAD_RESUMABLE_DIR` | `upload_resumable` | Private partial browser and API-key receipt directory. | Put it on a durable shared mount if web processes are separate. |
 | `UPLOAD_RESUMABLE_CHUNK_MAX_BYTES` | 16 MiB | Largest accepted browser or API chunk. | Lower for constrained proxies; raise only after memory/network tests. |
 | `UPLOAD_RESUMABLE_TTL_SECONDS` | 24 hours | Retention of abandoned browser and API receipts. | Balance user resume time against temporary disk use. |
+| `UPLOAD_RESUMABLE_PARALLEL_ENABLED` | `True` | Lets clients that ask for it send chunks of one receipt in parallel and out of order. Off: every receipt is sequential (old behaviour). | Turn off to rule parallel chunks out while diagnosing a proxy or storage problem. |
+| `UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS` | 3 | Chunks of one receipt written at the same time (1–16). Advertised to clients. | Keep below the web server's thread count; raise only with more threads/workers. |
+| `UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS` | 120 | How long a chunk reservation survives a request that died mid-write before another request may take that range. | Keep above the slowest expected single-chunk request. |
+| `UPLOAD_DEDUP_CHECK_ENABLED` | `False` | Enables the “already stored?” pre-check (`POST /files/upload/dedup-check/`, and `/files/upload/api/dedup-check/` limited to the same API key). The web app asks only for files up to 64 MiB and skips the upload when the account already has a live file with the same SHA-256 and size. It never shares one Telegram message between files. | Turn on when users often re-upload the same small files. Leave off if revealing “you already have this file” is unwanted. |
 | `BOT_UPLOAD_MAX_SIZE` | 20 MiB | Boundary for bot versus Telethon uploads. | Raise only after selecting/validating a Local Bot API gateway or Telegram limits. |
 | `TELEGRAM_BOT_API_BASE_URL` | hosted API | Bot API endpoint. | Set a private local gateway URL only after gateway deployment. |
 | `TELEGRAM_LOCAL_BOT_API_USE_FILE_URI` | `False` | Pass local paths to Local Bot API instead of uploading bytes again. | Requires gateway and worker to share the exact private path. |
@@ -104,6 +130,8 @@ Receipts are isolated by the creating API key, including keys owned by the same 
 | `TELEGRAM_SESSION_TRANSFER_CONCURRENCY` | 2 | Parallel sends permitted through one owned Telethon client. | Increase gradually; keep worker `-c` no larger. |
 | `TELEGRAM_UPLOAD_PARTS_IN_FLIGHT` | 4 | Outstanding 512 KiB Telegram part requests per file larger than 10 MiB. | Range 1–8. Set 1 to use Telethon's sequential uploader. Measure throughput and upstream errors under realistic concurrency before raising this value. |
 | `TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS` | 120 | Time limit for each part request in the bounded uploader. | A timeout, connection loss or missing acknowledgment retries the identical part once after one second. If that fails, preparation stops and the upload follows the configured pre-send retry policy. |
+| `TELEGRAM_FLOOD_WAIT_MAX_SECONDS` | 120 | Longest Telegram FloodWait the part uploader waits out. All part requests of that transfer pause together, then the same part is resent. Longer waits fail the attempt and the job retry schedule applies. Short waits (below Telethon's `flood_sleep_threshold`, 60 s) are slept by Telethon itself. | Lower to free workers sooner under heavy throttling. |
+| `TELEGRAM_FLOOD_WAIT_MAX_EVENTS` | 5 | FloodWaits absorbed per transfer before giving up to the job retry policy. | Keep small so a throttled session does not hold a worker indefinitely. |
 | `TELEGRAM_USER_SESSION_LOCK_TIMEOUT` | 600 seconds | Maximum wait acquiring the session-file owner lock. | Lower to fail deployment mistakes sooner. |
 
 ## 4. S3-compatible staging

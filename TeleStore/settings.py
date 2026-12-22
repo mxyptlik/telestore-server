@@ -223,6 +223,18 @@ UPLOAD_INCOMPLETE_RECEIPT_TTL_SECONDS = config('UPLOAD_INCOMPLETE_RECEIPT_TTL_SE
 UPLOAD_RESUMABLE_DIR = config('UPLOAD_RESUMABLE_DIR', default=os.path.join(BASE_DIR, 'upload_resumable'))
 UPLOAD_RESUMABLE_CHUNK_MAX_BYTES = config('UPLOAD_RESUMABLE_CHUNK_MAX_BYTES', default=16 * 1024 ** 2, cast=int)
 UPLOAD_RESUMABLE_TTL_SECONDS = config('UPLOAD_RESUMABLE_TTL_SECONDS', default=24 * 60 * 60, cast=int)
+# Clients that ask for it may send chunks of one upload out of order and in
+# parallel. Each in-flight chunk occupies one web worker thread while its body
+# is received, so keep the limit below gunicorn workers x threads (default
+# deploy: 1 x 4). Old clients and old receipts keep the sequential protocol.
+UPLOAD_RESUMABLE_PARALLEL_ENABLED = config('UPLOAD_RESUMABLE_PARALLEL_ENABLED', default=True, cast=bool)
+UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS = config('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS', default=3, cast=int)
+if not 1 <= UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS <= 16:
+    raise ValueError('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS must be between 1 and 16')
+UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS = config('UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS', default=120, cast=int)
+# Off by default: lets a client ask whether the same account already stores a
+# file with identical SHA-256 and size, so it can skip re-uploading it.
+UPLOAD_DEDUP_CHECK_ENABLED = config('UPLOAD_DEDUP_CHECK_ENABLED', default=False, cast=bool)
 UPLOAD_STAGING_S3_ENDPOINT = config('UPLOAD_STAGING_S3_ENDPOINT', default='')
 UPLOAD_STAGING_S3_REGION = config('UPLOAD_STAGING_S3_REGION', default='')
 UPLOAD_STAGING_S3_BUCKET = config('UPLOAD_STAGING_S3_BUCKET', default='')
@@ -267,6 +279,13 @@ TELEGRAM_UPLOAD_PARTS_IN_FLIGHT = config('TELEGRAM_UPLOAD_PARTS_IN_FLIGHT', defa
 if not 1 <= TELEGRAM_UPLOAD_PARTS_IN_FLIGHT <= 8:
     raise ValueError('TELEGRAM_UPLOAD_PARTS_IN_FLIGHT must be between 1 and 8')
 TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS = config('TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS', default=120, cast=int)
+# FloodWait handling for large (user-session) part uploads: wait out requests up
+# to this many seconds inside the transfer; longer waits fail the attempt and the
+# upload job's normal retry schedule takes over.
+TELEGRAM_FLOOD_WAIT_MAX_SECONDS = config('TELEGRAM_FLOOD_WAIT_MAX_SECONDS', default=120, cast=int)
+TELEGRAM_FLOOD_WAIT_MAX_EVENTS = config('TELEGRAM_FLOOD_WAIT_MAX_EVENTS', default=5, cast=int)
+if TELEGRAM_FLOOD_WAIT_MAX_SECONDS < 0 or TELEGRAM_FLOOD_WAIT_MAX_EVENTS < 0:
+    raise ValueError('TELEGRAM_FLOOD_WAIT_MAX_SECONDS and TELEGRAM_FLOOD_WAIT_MAX_EVENTS must not be negative')
 _upload_positive_values = {
     'UPLOAD_MAX_FILE_BYTES': UPLOAD_MAX_FILE_BYTES,
     'UPLOAD_STAGING_MAX_BYTES': UPLOAD_STAGING_MAX_BYTES,

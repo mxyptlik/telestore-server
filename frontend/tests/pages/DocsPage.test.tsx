@@ -77,6 +77,13 @@ describe('public SDK documentation', () => {
     expect(screen.getByText(/client\.upload_resumable_async/)).toBeVisible();
     expect(screen.getByText(/same API key and request UUID/)).toBeVisible();
   });
+  it('explains parallel uploads, the escape hatch and when they ship', () => {
+    render(<MemoryRouter initialEntries={['/docs/?topic=upload']}><DocsPage /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: 'Faster uploads with parallel chunks' })).toBeVisible();
+    expect(screen.getByText(/next SDK release \(not in 0\.2\.3\)/)).toBeVisible();
+    expect(screen.getByText(/parallel=False/)).toBeVisible();
+    expect(screen.queryByText(/\/files\//)).not.toBeInTheDocument();
+  });
   it('links contribution instructions to issues and pull requests', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=contributing']}><DocsPage /></MemoryRouter>);
     expect(screen.getByRole('heading', { level: 1, name: 'Contributing' })).toBeVisible();

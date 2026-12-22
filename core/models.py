@@ -406,6 +406,19 @@ class ResumableUpload(models.Model):
     receipt_path = models.CharField(max_length=1024)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_RECEIVING, db_index=True)
     upload_job = models.OneToOneField(UploadJob, on_delete=models.SET_NULL, null=True, blank=True, related_name='resumable_source')
+    # Receipts created before parallel support, and receipts from clients that
+    # do not request it, keep the original append-only sequential protocol.
+    MODE_SEQUENTIAL = 'sequential'
+    MODE_PARALLEL = 'parallel'
+    MODE_CHOICES = [(MODE_SEQUENTIAL, 'Sequential'), (MODE_PARALLEL, 'Parallel')]
+    chunk_mode = models.CharField(max_length=16, choices=MODE_CHOICES, default=MODE_SEQUENTIAL)
+    # Parallel receipts only: merged, sorted [start, end) byte ranges durably
+    # written and fsynced, and short write reservations for in-flight chunks.
+    received_ranges = models.JSONField(default=list, blank=True)
+    inflight_ranges = models.JSONField(default=list, blank=True)
+    # Compare-and-swap guard so concurrent chunk requests never lose a range
+    # update, on every supported database backend.
+    range_version = models.PositiveIntegerField(default=0)
     expires_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

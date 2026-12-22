@@ -11,6 +11,7 @@ export type SessionResponse = {
   authenticated: boolean;
   user: SessionUser | null;
   upload_max_file_bytes?: number;
+  upload_dedup_check?: boolean;
   preferences?: {
     theme: 'light' | 'dark' | 'system';
     reduced_motion: boolean;

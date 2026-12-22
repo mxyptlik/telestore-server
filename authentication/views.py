@@ -181,6 +181,7 @@ def session_status_view(request):
                 'is_superuser': request.user.is_superuser,
             },
             'upload_max_file_bytes': upload_file_limit(),
+            'upload_dedup_check': bool(getattr(settings, 'UPLOAD_DEDUP_CHECK_ENABLED', False)),
             'preferences': _preferences(request),
             })
     else:

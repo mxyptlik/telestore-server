@@ -47,3 +47,16 @@ export function formatRelative(value: string | number | Date | null | undefined)
   const diffDays = Math.floor(diffHours / 24);
   return `Used ${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
 }
+
+export function formatSpeed(bytesPerSecond: number | null | undefined): string {
+  return bytesPerSecond && bytesPerSecond > 0 ? `${formatBytes(Math.round(bytesPerSecond))}/s` : '';
+}
+
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '';
+  if (seconds < 5) return 'a few seconds left';
+  if (seconds < 60) return `${Math.round(seconds)} s left`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min left`;
+  const hours = Math.floor(seconds / 3600);
+  return `${hours} h ${Math.round((seconds % 3600) / 60)} min left`;
+}

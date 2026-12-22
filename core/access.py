@@ -104,11 +104,14 @@ endpoint('list_files', 'GET', '/files/list/', 'files.list', ('api_key',), sdk='l
 endpoint('uploaded_files_page_json', 'GET', '/files/uploaded/json/', 'files.list')
 endpoint('upload_file', 'POST', '/files/upload/', 'files.upload', ('api_key',), sdk='upload', tool='files_upload')
 endpoint('upload_file_session', 'POST', '/files/upload/session/', 'files.upload')
-endpoint('create_resumable_upload', 'POST', '/files/upload/resumable/', 'files.upload')
-endpoint('resumable_upload_chunk', 'HEAD PATCH', '/files/upload/resumable/{upload_id}/', 'files.upload')
+endpoint('create_resumable_upload', 'POST GET', '/files/upload/resumable/', 'files.upload')
+endpoint('resumable_upload_chunk', 'HEAD PATCH GET DELETE', '/files/upload/resumable/{upload_id}/', 'files.upload')
 endpoint('complete_resumable_upload', 'POST', '/files/upload/resumable/{upload_id}/complete/', 'files.upload')
+endpoint('upload_dedup_check', 'POST', '/files/upload/dedup-check/', 'files.upload')
+endpoint('api_upload_dedup_check', 'POST', '/files/upload/api/dedup-check/', 'files.upload', ('api_key',), 'creating_key')
 endpoint('api_create_resumable_upload', 'POST', '/files/upload/api/resumable/', 'files.upload', ('api_key',), 'creating_key', 'upload_resumable_async')
-endpoint('api_resumable_upload_chunk', 'HEAD PATCH', '/files/upload/api/resumable/{upload_id}/', 'files.upload', ('api_key',), 'creating_key')
+endpoint('api_create_resumable_upload', 'GET', '/files/upload/api/resumable/', 'files.upload', ('api_key',), 'creating_key')
+endpoint('api_resumable_upload_chunk', 'HEAD PATCH GET DELETE', '/files/upload/api/resumable/{upload_id}/', 'files.upload', ('api_key',), 'creating_key')
 endpoint('api_complete_resumable_upload', 'POST', '/files/upload/api/resumable/{upload_id}/complete/', 'files.upload', ('api_key',), 'creating_key', 'upload_resumable')
 endpoint('upload_status', 'GET', '/files/upload/status/{task_id}/', 'uploads.read', KEY_OR_SESSION, 'creating_key_or_owner_session', 'get_upload_status', 'uploads_status')
 endpoint('upload_job_status', 'GET', '/files/upload/jobs/{upload_id}/', 'uploads.read', KEY_OR_SESSION, 'creating_key_or_owner_session')
@@ -206,7 +209,7 @@ LOGIN_REDIRECT_ROUTES = {
     'generate_api_key', 'dashboard_home_json', 'analytics_page_json',
     'storage_usage_json', 'client_library_docs_json', 'uploaded_files_page_json',
     'upload_file_session', 'create_resumable_upload', 'resumable_upload_chunk',
-    'complete_resumable_upload', 'delete_file_session',
+    'complete_resumable_upload', 'delete_file_session', 'upload_dedup_check',
 }
 LEGACY_FORBIDDEN_ROUTES = {'upload_status', 'upload_job_status', 'retry_upload',
                          'update_file_sharing', 'backup_dining_rooms', 'backup_status'}

@@ -78,7 +78,7 @@ describe('Application access boundaries', () => {
     });
     open('/owner/');
     expect(await screen.findByRole('heading', { name: 'Owner data route' })).toBeVisible();
-    expect(session.account).toHaveBeenCalledWith('owner@example.invalid', 2_097_152_000);
+    expect(session.account).toHaveBeenCalledWith('owner@example.invalid', 2_097_152_000, { dedupCheck: undefined });
   });
   it('keeps the old dashboard address pointed at files', async () => {
     session.fetch.mockResolvedValue({

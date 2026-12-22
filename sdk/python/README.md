@@ -99,6 +99,17 @@ job = client.upload_resumable_async("video.mp4", idempotency_key=request_key)
 finished = client.wait_for_upload(job["task_id"])
 ```
 
+**Coming in the next SDK release (not in 0.2.3):** resumable uploads send several chunks at once when the server supports it, sized and paced by an adaptive controller (2 to 6 chunks in flight, bounded by the server, backing off on errors, `429` and `Retry-After`). Against servers without parallel support the SDK falls back to one chunk at a time automatically. Options:
+
+```python
+client.upload_resumable("video.mp4", progress=lambda sent, total: print(sent, total))
+client.upload_resumable("video.mp4", parallel=False)          # one chunk at a time, as in 0.2.x
+client.upload_resumable("video.mp4", max_parallel_chunks=2)   # cap concurrency
+client.upload_resumable("video.mp4", chunk_size=4 * 1024**2)  # fixed chunk size (max 8 MiB)
+```
+
+Leaving `chunk_size` unset lets the client size chunks. When resuming a parallel receipt, only the missing byte ranges are sent.
+
 `upload_resumable()` does the same and waits for completion. After an interruption, call it again with the same source, filename, API key and request UUID: the server verifies the content digest and resumes the receipt or returns the job it already accepted. Resumable methods need seekable binary input. An expired receipt is reported as an error; check the request's job status before starting a new upload with a new UUID.
 
 ### Size limits
@@ -197,7 +208,7 @@ except UploadError as error:
 |---|---|
 | `upload(source, filename=None)` | `UploadedFile` |
 | `upload_async(source, filename=None, *, idempotency_key=None)` | job `dict` with `task_id` |
-| `upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=8 MiB)` | `UploadedFile` |
+| `upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=None, parallel=True, max_parallel_chunks=None, progress=None)` (new options: next release) | `UploadedFile` |
 | `upload_resumable_async(...)` | job `dict` |
 | `upload_text(text, filename="file.txt", encoding="utf-8")` | `UploadedFile` |
 | `upload_json(data, filename="data.json")` | `UploadedFile` |
