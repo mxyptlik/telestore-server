@@ -84,6 +84,15 @@ describe('public SDK documentation', () => {
     expect(screen.getByText(/parallel=False/)).toBeVisible();
     expect(screen.queryByText(/\/files\//)).not.toBeInTheDocument();
   });
+  it('explains files larger than 2 GiB and when the SDK option ships', () => {
+    render(<MemoryRouter initialEntries={['/docs/?topic=upload']}><DocsPage /></MemoryRouter>);
+    expect(screen.getByRole('heading', { name: 'Files larger than 2 GiB' })).toBeVisible();
+    const sdkNote = screen.getByText(
+      (_, element) => element?.tagName === 'P' && Boolean(element.textContent?.includes('pass split=True to the resumable methods'))
+    );
+    expect(sdkNote).toHaveTextContent('next SDK release, after 0.2.3');
+    expect(screen.getByText(/client\.upload_resumable\("backup\.tar", split=True\)/)).toBeVisible();
+  });
   it('links contribution instructions to issues and pull requests', () => {
     render(<MemoryRouter initialEntries={['/docs/?topic=contributing']}><DocsPage /></MemoryRouter>);
     expect(screen.getByRole('heading', { level: 1, name: 'Contributing' })).toBeVisible();

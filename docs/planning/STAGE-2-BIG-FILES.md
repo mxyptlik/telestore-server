@@ -167,3 +167,17 @@ The Tier A checklist in the philosophy doc, §6, plus:
 - a 10 GB live drill passes
 - seeking in a 10 GB video works
 - the staging disk stays within the window
+
+## Implementation status (2026-12-20, branch `feat/stage2-big-files`)
+
+| Phase | State | Where |
+|---|---|---|
+| 2.1 Rules | Done; owner review of the rules still to do | `docs/evaluation/ledger/parts.yaml` |
+| 2.2 TLA+ | Partial: W=1 configs and the range spec pass; the W=2, dedup and liveness configs did not finish in this session (no error found as far as they got) and are left for the nightly run; see `specs/upload/README.md` | `specs/upload/` |
+| 2.3 Data model + migration | Done; forward/backward tested; rehearsal on a copy of real data is owner-run | `core/migrations/0024`, `0025`; `tests/core/test_parts_migration.py` |
+| 2.4 Read path | Done | `files/parts/reads.py`; `tests/files/test_parts_reads.py` |
+| 2.5 Write path | Done. No full mutmut run (mutmut needs a POSIX host); a hand-picked sample of 16 mutants of the safety guards in `pipeline.py`, `lifecycle.py`, `parts/views.py` and `core/recovery.py` kills 14 (88 %); see `specs/upload/README.md` | `files/parts/pipeline.py`; state machine, crash tests, `tests/files/test_parts_counterexamples.py` |
+| 2.6 Lifecycle per part | Done except the owner-console per-part retry: `pipeline.retry_parked_part` exists and is tested, but there is no preview → confirm → receipt endpoint or UI for it yet (`CommandReceipt` is tied to `UploadJob`) | `files/parts/lifecycle.py`; delete-path audit in `specs/upload/README.md` |
+| 2.7 Limits, clients, docs | Done (server, SDK opt-in, web app, docs) | `files/quota.py`, `sdk/python/telestore/client.py`, `frontend/src/lib/resumableUpload.ts`, `docs/guides/` |
+| 2.8 Monitors | Done | `files/parts/monitors.py`, `check_part_invariants` |
+| 2.9 Rollout | Flag off by default and the steps are written; the live drill and the owner week are owner-run | `docs/guides/BIG_FILES_ROLLOUT.md` |

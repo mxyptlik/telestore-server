@@ -11,11 +11,13 @@
  *   again (even after a refresh) resumes from the bytes the server has.
  */
 import { createSHA256, type IHasher } from 'hash-wasm';
-import { AdaptiveController, parseRetryAfter } from './adaptiveUpload';
+import { AdaptiveController, parseRetryAfter, takeWindowPiece } from './adaptiveUpload';
 import {
   apiRequest,
   currentUploadAccount,
   getCsrfToken,
+  SINGLE_MESSAGE_MAX_BYTES,
+  splitUploadsAvailable,
   uploadDedupCheckEnabled,
   uploadLimitBytes,
   type ApiErrorPayload,
@@ -42,7 +44,7 @@ export type UploadOptions = {
 
 export type ResumableUploadReceipt = {
   upload_id: string;
-  status: 'receiving' | 'finalizing' | 'completed' | 'expired';
+  status: 'receiving' | 'finalizing' | 'completed' | 'expired' | 'failed';
   offset: number;
   size_bytes: number;
   expires_at: string;
@@ -51,10 +53,21 @@ export type ResumableUploadReceipt = {
   job_id?: number | null;
   supports_parallel_chunks?: boolean;
   max_parallel_chunks?: number;
-  chunk_mode?: 'sequential' | 'parallel';
+  chunk_mode?: 'sequential' | 'parallel' | 'split';
   received_ranges?: [number, number][];
   received_bytes?: number;
   code?: string;
+  /** Split receipts (Stage 2): the file is stored as several Telegram messages. */
+  part_size?: number;
+  part_window?: number;
+  part_count?: number;
+  /** First byte the server refuses right now; chunks must end at or before it. */
+  window_end?: number;
+  parts_stored?: number;
+  parts_failed?: number;
+  error_code?: string;
+  /** Set once a split upload is completed. */
+  file_id?: string;
 };
 
 export type ResumableUploadResult<T = unknown> = T & {
@@ -375,7 +388,7 @@ function normalize(ranges: Range[] | undefined): Range[] {
   return merged;
 }
 function receivedRanges(receipt: ResumableUploadReceipt): Range[] {
-  if (receipt.chunk_mode === 'parallel') return normalize(receipt.received_ranges);
+  if (receipt.chunk_mode === 'parallel' || receipt.chunk_mode === 'split') return normalize(receipt.received_ranges);
   return receipt.offset > 0 ? [[0, receipt.offset]] : [];
 }
 function covered(ranges: Range[], start: number, end: number) {
@@ -433,12 +446,20 @@ type TransferContext = {
 type TransferResult = { kind: 'sent'; digest: string; receipt: ResumableUploadReceipt } | { kind: 'job'; receipt: ResumableUploadReceipt };
 
 const INTERRUPTED = 'Upload connection is interrupted. Resume to continue from the saved position.';
+/** How long a split upload waits for the server's part window, or for its parts to be stored. */
+const SPLIT_STALL_MS = 15 * 60 * 1000;
 
 async function transfer(initial: ResumableUploadReceipt, context: TransferContext): Promise<TransferResult> {
   const { file, signal, checkActive, options } = context;
   const size = file.size;
   let receipt = initial;
-  const parallel = receipt.chunk_mode === 'parallel';
+  const split = receipt.chunk_mode === 'split';
+  const parallel = receipt.chunk_mode === 'parallel' || split;
+  const windowEndOf = (value: ResumableUploadReceipt) =>
+    split && Number.isInteger(value.window_end) && (value.window_end as number) >= 0 ? (value.window_end as number) : null;
+  let windowEnd = windowEndOf(receipt);
+  let windowWait: number | null = null;
+  let stallMark = { received: -1, since: Date.now() };
   if (parallel) setSharedBudget(receipt.max_parallel_chunks);
   const chunkMax = receipt.chunk_max_bytes > 0 ? receipt.chunk_max_bytes : FALLBACK_CHUNK_BYTES;
   const controller = new AdaptiveController({
@@ -502,8 +523,21 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
       while (controller.delay() === 0 && inflight.size < controller.concurrency) {
         let piece = retry.shift() ?? null;
         if (piece && covered(received, piece.start, piece.end)) continue;
-        if (!piece) piece = await cursor.next(received, size, controller.nextChunkSize());
+        if (!piece) {
+          let chunkSize = controller.nextChunkSize();
+          if (split) {
+            // [INV-PRT-006] Lowest bytes first and never past the part window.
+            const allowed = takeWindowPiece([[cursor.position, size]], windowEnd, chunkSize).piece;
+            if (!allowed) break;
+            chunkSize = allowed[1] - allowed[0];
+          }
+          piece = await cursor.next(received, size, chunkSize);
+        }
         if (!piece) break;
+        if (split && windowEnd !== null && piece.end > windowEnd && !covered(received, piece.start, piece.end)) {
+          retry.unshift(piece);
+          break;
+        }
         if (!parallel && piece.start !== receipt.offset) {
           // A sequential receipt only accepts its next byte; trust the server's position.
           retry.unshift(piece);
@@ -525,6 +559,21 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
           report();
         }).then(outcome => [current, outcome] as [Piece, ChunkOutcome]);
         inflight.set(current, holder);
+      }
+      if (!inflight.size && split && (windowWait !== null || (windowEnd !== null && (retry[0]?.start ?? cursor.position) >= windowEnd && cursor.position < size))) {
+        // The server is still storing earlier parts: wait, then read the moved window.
+        const receivedNow = total(received);
+        if (receivedNow !== stallMark.received) stallMark = { received: receivedNow, since: Date.now() };
+        else if (Date.now() - stallMark.since > SPLIT_STALL_MS) throw new Error(INTERRUPTED);
+        await sleep(Math.max(10, (windowWait ?? 1) * 1000 * backoffScale), signal);
+        windowWait = null;
+        const current = await readReceipt(receipt.upload_id, signal);
+        validateReceipt(current, size);
+        if (current.status !== 'receiving') throw new Error('Storage confirmation is still in progress. Retry checks the existing upload.');
+        receipt = current;
+        received = receivedRanges(current);
+        windowEnd = windowEndOf(current);
+        continue;
       }
       if (!inflight.size) {
         if (retry.length) {
@@ -551,6 +600,7 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
         validateReceipt(payload, size);
         receipt = payload;
         received = receivedRanges(payload);
+        windowEnd = windowEndOf(payload);
         controller.onSuccess(piece.end - piece.start, outcome.seconds);
         failures = 0;
         refreshes = 0;
@@ -559,6 +609,14 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
         continue;
       }
       if (status === 'aborted') throw abortError();
+      if (split && status === 429 && code === 'part_window_full') {
+        // Not congestion and not a failure: wait for the window to move.
+        retry.unshift(piece);
+        retry.sort((a, b) => a.start - b.start);
+        windowWait = outcome.retryAfter ?? 1;
+        if (payload && Number.isInteger(payload.window_end)) windowEnd = windowEndOf(payload);
+        continue;
+      }
       const retryable =
         status === 'network' ||
         status === 'timeout' ||
@@ -676,7 +734,14 @@ async function run<T>(file: File, account: string, options: UploadOptions, signa
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ filename: file.name, size_bytes: file.size, mime_type: file.type, parallel: true }),
+      body: JSON.stringify({
+        filename: file.name,
+        size_bytes: file.size,
+        mime_type: file.type,
+        parallel: true,
+        // Files larger than one Telegram message are stored in parts (Stage 2).
+        ...(splitUploadsAvailable() && file.size > SINGLE_MESSAGE_MAX_BYTES ? { split: true } : {}),
+      }),
     });
     validateReceipt(receipt, file.size);
     storageSet(key, JSON.stringify({ id: receipt.upload_id, name: file.name, size: file.size, savedAt: Date.now() } satisfies ResumeRecord));
@@ -690,6 +755,12 @@ async function run<T>(file: File, account: string, options: UploadOptions, signa
   };
   const recovered = existingJob(receipt);
   if (recovered) return recovered;
+  if (receipt.chunk_mode === 'split' && (receipt.status === 'finalizing' || receipt.status === 'completed')) {
+    // Every byte already arrived; only the server's part storage remains.
+    const ready = await waitForSplitFile(receipt, file.size, signal, checkActive);
+    clearRecord(key);
+    return { status: 'success', file_id: ready.file_id } as unknown as ResumableUploadResult<T>;
+  }
   if (receipt.status === 'completed' || (receipt.status === 'finalizing' && receipt.offset !== file.size))
     throw new Error('Storage confirmation is still in progress. Retry checks the existing upload.');
 
@@ -708,6 +779,12 @@ async function run<T>(file: File, account: string, options: UploadOptions, signa
       { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: outcome.digest }) }
     );
     checkActive();
+    if (result && result.chunk_mode === 'split') {
+      const ready = await waitForSplitFile(result as ResumableUploadReceipt, file.size, signal, checkActive);
+      clearRecord(key);
+      options.onProgress?.(100);
+      return { status: 'success', file_id: ready.file_id } as unknown as ResumableUploadResult<T>;
+    }
     // A repeat completion returns a receipt rather than the initial job payload.
     if (result && result.job_id && result.task_id) {
       clearRecord(key);
@@ -732,6 +809,34 @@ async function run<T>(file: File, account: string, options: UploadOptions, signa
     if (job) return job;
     if (status === 507) throw error;
     throw new Error('Unable to confirm completion. Resume checks the existing upload before continuing.');
+  }
+}
+
+/**
+ * After the last byte of a split upload the server keeps storing parts; the
+ * receipt reports progress until the file is ready (there is no task to poll).
+ */
+async function waitForSplitFile(
+  initial: ResumableUploadReceipt,
+  size: number,
+  signal: AbortSignal,
+  checkActive: () => void
+): Promise<ResumableUploadReceipt & { file_id: string }> {
+  let receipt = initial;
+  let mark = { stored: -1, since: Date.now() };
+  for (;;) {
+    checkActive();
+    if (receipt.status === 'completed' && typeof receipt.file_id === 'string') return receipt as ResumableUploadReceipt & { file_id: string };
+    if (receipt.status === 'failed')
+      throw new Error('The server could not verify the uploaded file. Upload it again.');
+    if (receipt.status === 'expired') throw new Error('This upload expired. Upload the file again.');
+    if (receipt.parts_failed) throw new Error('Part of the file could not be stored after several attempts. Try again later.');
+    const stored = receipt.parts_stored ?? 0;
+    if (stored !== mark.stored) mark = { stored, since: Date.now() };
+    else if (Date.now() - mark.since > SPLIT_STALL_MS) throw new Error('Storage confirmation is still in progress. Retry checks the existing upload.');
+    await sleep(Math.max(10, 2000 * backoffScale), signal);
+    receipt = await readReceipt(initial.upload_id, signal);
+    validateReceipt(receipt, size);
   }
 }
 

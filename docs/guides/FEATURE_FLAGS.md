@@ -13,7 +13,7 @@ FEATURE_PUBLIC_SHARING=False
 ```
 
 Run `python manage.py list_feature_flags` to print effective values and descriptions.
-The command prints no credentials. All flags below default to True to preserve
+The command prints no credentials. All flags in the first table default to True to preserve
 existing behavior. A flag permits a feature to run; normal authorization still
 applies. Flags do not grant ownership, bypass CSRF, or disable key hashing.
 
@@ -43,6 +43,12 @@ applies. Flags do not grant ownership, bypass CSRF, or disable key hashing.
 | FEATURE_BACKUP_JOBS | Stops legacy backup entry points before they copy files. |
 | FEATURE_CHANNEL_FAILOVER | Stops legacy monitoring task and channel reassignment/migration entry points. |
 | FEATURE_OPERATIONAL_ALERTS | Stops creating and delivering application-level superadmin alerts. Existing alert records remain in Django admin. |
+
+One flag defaults to **False** because it is new behaviour rather than a kill switch:
+
+| Environment variable | What True does |
+| --- | --- |
+| FEATURE_SPLIT_UPLOADS | Stage 2 big files: stores large uploads as several Telegram messages (parts) and allows `UPLOAD_MAX_FILE_BYTES` above 2 GiB. Off, every upload is one message exactly as before; files already stored in parts stay readable. See [UPLOAD_CONFIGURATION_GUIDE.md](UPLOAD_CONFIGURATION_GUIDE.md) and [BIG_FILES_ROLLOUT.md](BIG_FILES_ROLLOUT.md). |
 
 Backup scheduling is disabled unless BACKUP_SCHEDULE_ENABLED=True. FEATURE_BACKUP_JOBS
 also gates the new replica runner. Channel monitoring is read-only; automatic legacy

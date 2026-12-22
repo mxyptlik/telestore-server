@@ -1,0 +1,110 @@
+name: Evaluation (nightly)
+
+# Deep runs of the Evaluation Philosophy layers that are too slow for every push:
+# long Hypothesis/fast-check runs, every TLC model, and mutation testing.
+# Run manually from the Actions tab, or wait for the schedule.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  properties-deep:
+    runs-on: ubuntu-24.04
+    # The chunk state machine at the nightly profile (2,000 runs of up to 60 steps)
+    # took about 65 s per 60 short runs locally, so allow well over an hour.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -e './sdk/python[dev]'
+      - name: Hypothesis (nightly profile, fresh seeds)
+        env:
+          HYPOTHESIS_PROFILE: nightly
+        run: >-
+          python -m pytest -q tests/files/test_eval_chunk_machine.py
+          sdk/python/tests/test_eval_adaptive_properties.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: fast-check (deep)
+        working-directory: frontend
+        env:
+          VITE_FAST_CHECK_RUNS: "2000"
+        run: npm ci && npx vitest run tests/evaluation
+
+  tlc-all-models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download and verify tla2tools.jar v1.8.0
+        run: |
+          mkdir -p .tools
+          curl -fsSL -o .tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  .tools/tla2tools.jar" | sha256sum --check
+      - run: python tools/run_tlc.py --java java --jar .tools/tla2tools.jar --json tlc-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tlc-results-all
+          path: tlc-results.json
+
+  mutation-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -e './sdk/python[dev]'
+      - name: mutmut (files/parallel_chunks.py, sdk adaptive.py)
+        env:
+          HYPOTHESIS_PROFILE: dev
+        run: mutmut run --max-children 4 || true
+      - name: Score against the 70% bar
+        run: python tools/mutation_score.py --mutmut --min 70
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutmut-results
+          path: mutants/mutmut-cicd-stats.json
+
+  mutation-frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Stryker (src/lib/adaptiveUpload.ts, breaks below 70%)
+        run: npx stryker run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stryker-report
+          path: frontend/reports/mutation/

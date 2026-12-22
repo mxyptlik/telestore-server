@@ -321,8 +321,35 @@ _upload_positive_values = {
 }
 if any(value <= 0 for value in _upload_positive_values.values()):
     raise ValueError('Upload execution limits must be positive')
-if UPLOAD_MAX_FILE_BYTES > 2 * 1024 ** 3:
-    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed the TeleStore client ceiling of 2 GiB')
+# One Telegram message holds at most 2 GiB. Larger files need split uploads
+# (Stage 2): with the flag off the old ceiling still applies.
+SINGLE_MESSAGE_MAX_BYTES = 2 * 1024 ** 3
+SPLIT_UPLOAD_MAX_FILE_BYTES = 1024 * 1024 ** 3
+if UPLOAD_MAX_FILE_BYTES > SINGLE_MESSAGE_MAX_BYTES and not FEATURE_FLAGS.get('split_uploads'):
+    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed the TeleStore client ceiling of 2 GiB '
+                     'unless FEATURE_SPLIT_UPLOADS is on')
+if UPLOAD_MAX_FILE_BYTES > SPLIT_UPLOAD_MAX_FILE_BYTES:
+    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed 1 TiB')
+# Stage 2 split uploads (feature flag split_uploads, default off).
+UPLOAD_PART_SIZE_BYTES = config('UPLOAD_PART_SIZE_BYTES', default=1024 ** 3, cast=int)
+UPLOAD_PART_WINDOW = config('UPLOAD_PART_WINDOW', default=2, cast=int)
+UPLOAD_PART_LEASE_SECONDS = config('UPLOAD_PART_LEASE_SECONDS', default=300, cast=int)
+UPLOAD_PART_MAX_ATTEMPTS = config('UPLOAD_PART_MAX_ATTEMPTS', default=8, cast=int)
+UPLOAD_PART_RETRY_MAX_SECONDS = config('UPLOAD_PART_RETRY_MAX_SECONDS', default=600, cast=int)
+# Who may use split uploads while the flag is on: empty = everyone,
+# "superusers" = owner accounts only, otherwise comma-separated usernames.
+UPLOAD_SPLIT_USERS = config('UPLOAD_SPLIT_USERS', default='')
+# Per-user storage quota in bytes over live and trashed files; 0 = unlimited.
+UPLOAD_USER_QUOTA_BYTES = config('UPLOAD_USER_QUOTA_BYTES', default=0, cast=int)
+UPLOAD_SPLIT_ALLOW_SLOW_HASH = config('UPLOAD_SPLIT_ALLOW_SLOW_HASH', default=False, cast=bool)
+if UPLOAD_PART_SIZE_BYTES < 64 * 1024 or UPLOAD_PART_SIZE_BYTES > SINGLE_MESSAGE_MAX_BYTES or UPLOAD_PART_SIZE_BYTES % 64:
+    raise ValueError('UPLOAD_PART_SIZE_BYTES must be a multiple of 64 between 64 KiB and 2 GiB')
+if not 1 <= UPLOAD_PART_WINDOW <= 16:
+    raise ValueError('UPLOAD_PART_WINDOW must be between 1 and 16')
+if UPLOAD_PART_LEASE_SECONDS < 30 or UPLOAD_PART_MAX_ATTEMPTS < 1 or UPLOAD_PART_RETRY_MAX_SECONDS < 1:
+    raise ValueError('Split upload lease, attempts and retry delay must be positive (lease at least 30s)')
+if UPLOAD_USER_QUOTA_BYTES < 0:
+    raise ValueError('UPLOAD_USER_QUOTA_BYTES must not be negative')
 if UPLOAD_HEARTBEAT_SECONDS >= UPLOAD_LEASE_SECONDS:
     raise ValueError('UPLOAD_HEARTBEAT_SECONDS must be lower than UPLOAD_LEASE_SECONDS')
 if UPLOAD_STAGING_BACKEND not in {'filesystem', 's3'}:
@@ -376,6 +403,9 @@ CELERY_TASK_ACKS_LATE = config('CELERY_TASK_ACKS_LATE', default=True, cast=bool)
 CELERY_TASK_REJECT_ON_WORKER_LOST = config('CELERY_TASK_REJECT_ON_WORKER_LOST', default=False, cast=bool)
 CELERY_TASK_ROUTES = {
     'core.tasks.upload_large_file_task': {'queue': TELEGRAM_SESSION_QUEUE},
+    # Split-upload work that talks to Telegram through the owner session.
+    'files.tasks.transfer_part_task': {'queue': TELEGRAM_SESSION_QUEUE},
+    'files.tasks.sweep_split_uploads': {'queue': TELEGRAM_SESSION_QUEUE},
 }
 CELERY_WORKER_PREFETCH_MULTIPLIER = config('CELERY_WORKER_PREFETCH_MULTIPLIER', default=1, cast=int)
 
@@ -414,6 +444,14 @@ CELERY_BEAT_SCHEDULE.update({
     'mark-stale-upload-workers': {
         'task': 'core.tasks.mark_stale_upload_workers',
         'schedule': 30,
+    },
+    'sweep-split-uploads': {
+        'task': 'files.tasks.sweep_split_uploads',
+        'schedule': 60,
+    },
+    'check-part-invariants': {
+        'task': 'files.tasks.check_part_invariants_task',
+        'schedule': 600,
     },
     'deliver-operational-alerts': {
         'task': 'core.tasks.deliver_pending_operational_alerts',

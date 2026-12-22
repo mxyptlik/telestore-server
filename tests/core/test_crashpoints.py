@@ -81,6 +81,8 @@ def test_invalid_times_rejected():
             pass
 
 
-def test_register_records_names():
+def test_register_records_names(monkeypatch):
+    # A private copy: the global registry is what the crash-everywhere tests enumerate.
+    monkeypatch.setattr(crashpoints, "KNOWN_CRASHPOINTS", set(crashpoints.KNOWN_CRASHPOINTS))
     crashpoints.register("registered_example")
     assert "registered_example" in crashpoints.KNOWN_CRASHPOINTS

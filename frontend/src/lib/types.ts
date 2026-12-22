@@ -12,6 +12,7 @@ export type SessionResponse = {
   user: SessionUser | null;
   upload_max_file_bytes?: number;
   upload_dedup_check?: boolean;
+  upload_split?: { enabled: boolean; part_size: number; part_window: number; quota_bytes: number | null };
   preferences?: {
     theme: 'light' | 'dark' | 'system';
     reduced_motion: boolean;

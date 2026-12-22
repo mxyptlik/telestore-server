@@ -34,7 +34,7 @@ This philosophy is how TeleStore looks for those cases on purpose, for every fea
 
 ## 3. The Invariant Ledger, the heart of the system
 
-A single file, `docs/evaluation/INVARIANTS.md` (with a machine-readable `invariants.yaml`), lists every rule TeleStore promises. Each row says:
+The ledger, `docs/evaluation/ledger/` (one machine-readable YAML file per area, documented in its `README.md`), lists every rule TeleStore promises. Each row says:
 
 | Field | Example |
 |---|---|
@@ -56,13 +56,15 @@ A single file, `docs/evaluation/INVARIANTS.md` (with a machine-readable `invaria
 
 **The ledger is enforced by CI.** A script (`tools/check_invariant_ledger.py`) fails the build when:
 
-- a Tier A rule has no TLA+ property, no tagged test, or no production monitor
+- a Tier A rule has no tagged test, or has neither a TLA+ property nor a `planned:` backlog entry, or neither a production monitor nor a `planned:` entry
 - a test is tagged with an ID that isn't in the ledger
-- a TLA+ property named in the ledger doesn't exist in the spec
+- a TLA+ property named in the ledger doesn't exist in the spec, or no model configuration checks it
 
 This keeps the philosophy from becoming a document nobody follows.
 
 ### Seed rules (already true today, to be written down first)
+
+The one-line wording below is the intent. Where the code guarantees something narrower, the ledger (`docs/evaluation/ledger/seed.yaml`) states what is actually guaranteed and says why in a note.
 
 | ID | Rule |
 |---|---|

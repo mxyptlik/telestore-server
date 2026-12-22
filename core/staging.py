@@ -22,11 +22,16 @@ from django.conf import settings
 
 
 DEFAULT_CHUNK_SIZE = 1024 * 1024
+SINGLE_MESSAGE_MAX_BYTES = 2 * 1024 ** 3
 
 
 def upload_file_limit() -> int:
-    """Return the largest file that can fit into an idle transfer slot."""
-    limit = min(settings.UPLOAD_MAX_FILE_BYTES, settings.UPLOAD_USER_ACTIVE_BYTES,
+    """Return the largest file that can fit into an idle transfer slot.
+
+    This is the single-message limit: never above 2 GiB, even when split
+    uploads (Stage 2, files/parts/config.max_file_bytes) allow larger files.
+    """
+    limit = min(settings.UPLOAD_MAX_FILE_BYTES, SINGLE_MESSAGE_MAX_BYTES, settings.UPLOAD_USER_ACTIVE_BYTES,
                 settings.UPLOAD_GLOBAL_ACTIVE_BYTES, settings.UPLOAD_STAGING_MAX_BYTES)
     if settings.UPLOAD_STAGING_BACKEND == 's3':
         limit = min(limit, settings.UPLOAD_SCRATCH_MAX_BYTES)

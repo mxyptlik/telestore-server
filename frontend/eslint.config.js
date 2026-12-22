@@ -6,7 +6,7 @@ import prettierConfig from 'eslint-config-prettier';
 
 export default tseslint.config(
   {
-    ignores: ['dist', 'node_modules']
+    ignores: ['dist', 'node_modules', '.stryker-tmp', 'reports']
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

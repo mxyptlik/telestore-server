@@ -78,17 +78,29 @@ let uploadAccount: string | null = null;
 const MAX_CLIENT_UPLOAD_BYTES = 2 * 1024 ** 3;
 let uploadMaxFileBytes = MAX_CLIENT_UPLOAD_BYTES;
 let dedupCheckEnabled = false;
+let splitUploadsEnabled = false;
 
 /** Call on each authenticated account change before accepting uploads. */
 export function setUploadAccount(
   identity: string | null,
   maxFileBytes = MAX_CLIENT_UPLOAD_BYTES,
-  options: { dedupCheck?: boolean } = {}
+  options: { dedupCheck?: boolean; split?: boolean } = {}
 ): void {
   uploadAccount = identity || null;
-  uploadMaxFileBytes = identity ? maxFileBytes : MAX_CLIENT_UPLOAD_BYTES;
+  splitUploadsEnabled = Boolean(identity && options.split);
+  // Above one Telegram message (2 GiB) only when the server stores files in parts.
+  const ceiling = splitUploadsEnabled ? maxFileBytes : Math.min(maxFileBytes, MAX_CLIENT_UPLOAD_BYTES);
+  uploadMaxFileBytes = identity ? ceiling : MAX_CLIENT_UPLOAD_BYTES;
   dedupCheckEnabled = Boolean(identity && options.dedupCheck);
 }
+
+/** Whether the server stores this account's large files in parts (Stage 2). */
+export function splitUploadsAvailable(): boolean {
+  return splitUploadsEnabled;
+}
+
+/** The largest file stored as a single Telegram message. */
+export const SINGLE_MESSAGE_MAX_BYTES = MAX_CLIENT_UPLOAD_BYTES;
 
 /** The account uploads are scoped to; uploads stop when it changes. */
 export function currentUploadAccount(): string | null {

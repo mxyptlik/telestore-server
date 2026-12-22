@@ -44,6 +44,10 @@ A standard deployment accepts files up to 2,000 mebibytes (2,097,152,000 bytes, 
 
 The staging stack transferred and downloaded two concurrent 2 gibibyte files with a simulated Telegram provider. Live Telegram delivery at the default maximum still requires hosted verification.
 
+### Big files (Stage 2, off by default)
+
+With the `split_uploads` feature flag on (`FEATURE_SPLIT_UPLOADS=True`), files larger than one Telegram message are stored as several parts (1 GiB each by default) and reassembled on download, including range requests across part boundaries. `UPLOAD_MAX_FILE_BYTES` may then go above 2 GiB (50 GiB is the suggested value, 1 TiB the hard ceiling). Staging disk per upload stays bounded by the part window (2 parts by default), not by the file size. Existing files are unaffected: they become one-part files and are read exactly as before. The web app uses parts automatically for accounts the server enables; the Python SDK gains `upload_resumable(..., split=True)` in its next release (not in 0.2.3). Settings: [upload configuration guide](docs/guides/UPLOAD_CONFIGURATION_GUIDE.md#big-files-storing-one-file-in-several-parts-stage-2); turning it on safely: [big-files rollout](docs/guides/BIG_FILES_ROLLOUT.md); design rules and their checks: [ledger](docs/evaluation/ledger/parts.yaml) and [TLA+ model](specs/upload/README.md). Live Telegram delivery of a multi-part file has not been verified yet (rollout step 2).
+
 ## Try the web app
 
 The isolated preview uses generated accounts and metadata. It needs no Telegram account, Redis or external database. Provider traffic is blocked, so it cannot complete real Telegram uploads or downloads.

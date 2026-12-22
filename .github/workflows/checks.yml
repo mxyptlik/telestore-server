@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: python -m pip install -r requirements.txt -e './sdk/python[dev]' build 'twine>=7,<8'
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -e './sdk/python[dev]' build 'twine>=7,<8'
       - run: python -m pytest -q
       - name: Start and verify PostgreSQL 16 on the runner
         run: |
@@ -40,6 +40,52 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run --settings=TeleStore.settings_test
       - run: python -m build --outdir dist/sdk sdk/python
       - run: python -m twine check --strict dist/sdk/*
+
+  # Evaluation Philosophy: every ledger rule is tagged, modelled and monitored as declared.
+  invariant-ledger:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install 'PyYAML==6.0.3'
+      - run: python tools/check_invariant_ledger.py
+      - run: python tools/check_invariant_ledger.py --json > ledger-report.json
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: invariant-ledger-report
+          path: ledger-report.json
+
+  # L2: TLA+ design models. Every spec/config runs, except configs marked "\* RUN: nightly"
+  # (those run in evaluation-nightly.yml), so a new spec is checked without editing this file.
+  tlc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Download and verify tla2tools.jar v1.8.0
+        run: |
+          mkdir -p .tools
+          curl -fsSL -o .tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  .tools/tla2tools.jar" | sha256sum --check
+      - run: >-
+          python tools/run_tlc.py --java java --jar .tools/tla2tools.jar --json tlc-results.json
+          --skip-nightly
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tlc-results
+          path: tlc-results.json
 
   sdk-minimum-python:
     runs-on: ubuntu-latest

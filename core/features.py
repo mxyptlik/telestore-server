@@ -35,6 +35,8 @@ FEATURES = {
     'backup_jobs': Feature('Replica backup copying, including direct and Celery entry points.'),
     'channel_failover': Feature('Read-only channel monitoring; automatic promotion remains disabled.'),
     'operational_alerts': Feature('Persist and optionally deliver superadmin operational alerts.'),
+    'split_uploads': Feature('Stage 2: store large uploads as several Telegram messages (parts), '
+                             'allowing files above 2 GiB up to UPLOAD_MAX_FILE_BYTES.', default=False),
 }
 
 

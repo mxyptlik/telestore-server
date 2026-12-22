@@ -20,6 +20,8 @@ eggs/
 /lib/
 lib64/
 parts/
+# ...but not the split-upload package (Stage 2).
+!files/parts/
 sdist/
 var/
 wheels/
@@ -285,3 +287,10 @@ test-results/
 coverage/
 artifacts/test-results/
 artifacts/coverage/
+
+# Evaluation: mutation testing and model checking working files
+mutants/
+.mutmut-cache
+html/
+frontend/.stryker-tmp/
+frontend/reports/

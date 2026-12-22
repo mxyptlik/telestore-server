@@ -210,8 +210,8 @@ npm run build`}</Code>
               <dd>Upload a path, bytes or binary file object and wait for storage. Returns UploadedFile.</dd>
               <dt>upload_async(source, filename=None)</dt>
               <dd>Submit a background job and return its task_id without waiting.</dd>
-              <dt>upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=None, parallel=True, max_parallel_chunks=None, progress=None)</dt>
-              <dd>Send a seekable file in bounded chunks, resume after interruption and wait for storage. The parallel, max_parallel_chunks and progress options arrive in the next SDK release.</dd>
+              <dt>upload_resumable(source, filename=None, *, idempotency_key=None, chunk_size=None, parallel=True, max_parallel_chunks=None, progress=None, split=False)</dt>
+              <dd>Send a seekable file in bounded chunks, resume after interruption and wait for storage. The parallel, max_parallel_chunks, progress and split options arrive in the next SDK release.</dd>
               <dt>upload_resumable_async(...)</dt>
               <dd>As upload_resumable, but returns the job without waiting.</dd>
               <dt>upload_text, upload_json, upload_image</dt>
@@ -385,6 +385,20 @@ client.upload_resumable("recording.mp4", parallel=False)         # one chunk at 
 client.upload_resumable("recording.mp4", max_parallel_chunks=2)  # cap concurrency`}</Code>
             <p>In the web app, uploads start right away, continue after a page refresh when you choose the same file again, and whole folders can be uploaded by dragging them in.</p>
           </Section>
+          <Section title="Files larger than 2 GiB">
+            <p>
+              Telegram keeps at most 2 GiB in one message. Deployments that turn on big files store a larger file as
+              several parts and put it back together when you download it, so it behaves like any other file. The web
+              app does this automatically when your account allows it; the limit shown when you upload is your
+              account&apos;s limit.
+            </p>
+            <p>
+              Arriving with the next SDK release, after 0.2.3: pass <code>split=True</code> to the resumable methods.
+              The call returns once every part is stored. Servers without big files keep the 2 GiB limit.
+            </p>
+            <Code>{`uploaded = client.upload_resumable("backup.tar", split=True)
+print(uploaded.file_id)`}</Code>
+          </Section>
         </>
       );
     case 'download':
@@ -502,7 +516,7 @@ client.retry_upload(error.upload_id)`}</Code>
               <dt>UploadError / DownloadError</dt>
               <dd>The operation could not complete.</dd>
               <dt>FileSizeError</dt>
-              <dd>The file is larger than the 2 GiB client ceiling.</dd>
+              <dd>The file is larger than the 2 GiB client ceiling (1 TiB with split=True in the next SDK release).</dd>
               <dt>FileNotFoundError</dt>
               <dd>The requested file is unavailable.</dd>
               <dt>ServerError</dt>

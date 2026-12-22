@@ -255,6 +255,12 @@ class StoredFile(models.Model):
     legacy_backup_unresolved = models.BooleanField(default=False)
     operation_token = models.CharField(max_length=36, blank=True, default='')
     operation_started_at = models.DateTimeField(null=True, blank=True)
+    # Stage 2 (split uploads). Every file is a list of parts; files stored
+    # before Stage 2, and every upload made with `split_uploads` off, are
+    # one-part files whose part mirrors the location fields above.
+    part_count = models.PositiveIntegerField(default=1)
+    part_size = models.BigIntegerField(null=True, blank=True)
+    content_sha256 = models.CharField(max_length=64, blank=True, default='')
     objects = ActiveFileManager()
     all_objects = models.Manager.from_queryset(FileQuerySet)()
 
@@ -386,11 +392,13 @@ class ResumableUpload(models.Model):
     STATUS_FINALIZING = 'finalizing'
     STATUS_COMPLETED = 'completed'
     STATUS_EXPIRED = 'expired'
+    STATUS_FAILED = 'failed'
     STATUS_CHOICES = [
         (STATUS_RECEIVING, 'Receiving'),
         (STATUS_FINALIZING, 'Finalizing'),
         (STATUS_COMPLETED, 'Completed'),
         (STATUS_EXPIRED, 'Expired'),
+        (STATUS_FAILED, 'Failed'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -410,7 +418,10 @@ class ResumableUpload(models.Model):
     # do not request it, keep the original append-only sequential protocol.
     MODE_SEQUENTIAL = 'sequential'
     MODE_PARALLEL = 'parallel'
-    MODE_CHOICES = [(MODE_SEQUENTIAL, 'Sequential'), (MODE_PARALLEL, 'Parallel')]
+    # Stage 2: parallel chunks grouped into parts, each part stored as its own
+    # Telegram message while the client keeps sending (files/parts/).
+    MODE_SPLIT = 'split'
+    MODE_CHOICES = [(MODE_SEQUENTIAL, 'Sequential'), (MODE_PARALLEL, 'Parallel'), (MODE_SPLIT, 'Split')]
     chunk_mode = models.CharField(max_length=16, choices=MODE_CHOICES, default=MODE_SEQUENTIAL)
     # Parallel receipts only: merged, sorted [start, end) byte ranges durably
     # written and fsynced, and short write reservations for in-flight chunks.
@@ -419,6 +430,16 @@ class ResumableUpload(models.Model):
     # Compare-and-swap guard so concurrent chunk requests never lose a range
     # update, on every supported database backend.
     range_version = models.PositiveIntegerField(default=0)
+    # Split receipts only: the part layout, the window of parts that may hold
+    # staging bytes at once, and the whole-file SHA-256 folded part by part in
+    # order (resumable state, see files/parts/hashing.py).
+    part_size = models.BigIntegerField(null=True, blank=True)
+    part_window = models.PositiveIntegerField(null=True, blank=True)
+    hash_cursor = models.PositiveIntegerField(default=0)
+    hash_state = models.JSONField(default=dict, blank=True)
+    result_file = models.ForeignKey('StoredFile', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='split_receipts')
+    error_code = models.CharField(max_length=64, blank=True, default='')
     expires_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -809,3 +830,107 @@ class RecoveryEvent(models.Model):
     action = models.CharField(max_length=50)
     detail = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class StoredFilePart(models.Model):
+    """One Telegram message holding bytes [offset, offset + size) of a file.
+
+    While a split upload is running the part belongs to its receipt
+    (``upload``) and ``file`` is empty; finalize links every part to the new
+    file in the same transaction that makes the file visible. States follow
+    specs/upload/Parts.tla: missing -> staged -> transferring -> stored, and a
+    transferring part always carries a lease.
+    """
+
+    STATE_MISSING = 'missing'
+    STATE_STAGED = 'staged'
+    STATE_TRANSFERRING = 'transferring'
+    STATE_STORED = 'stored'
+    STATE_CHOICES = [(STATE_MISSING, 'Missing'), (STATE_STAGED, 'Staged'),
+                     (STATE_TRANSFERRING, 'Transferring'), (STATE_STORED, 'Stored')]
+
+    file = models.ForeignKey(StoredFile, on_delete=models.PROTECT, null=True, blank=True, related_name='parts')
+    upload = models.ForeignKey(ResumableUpload, on_delete=models.SET_NULL, null=True, blank=True, related_name='parts')
+    index = models.PositiveIntegerField()
+    offset = models.BigIntegerField()
+    size = models.BigIntegerField()
+    sha256 = models.CharField(max_length=64, blank=True, default='')
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default=STATE_MISSING, db_index=True)
+    channel = models.ForeignKey(TelegramChannel, on_delete=models.PROTECT, null=True, blank=True, related_name='file_parts')
+    message_id = models.BigIntegerField(null=True, blank=True)
+    telegram_file_id = models.CharField(max_length=255, blank=True, default='')
+    telegram_document_id = models.CharField(max_length=255, blank=True, default='')
+    # The caption marker of every Telegram send for this part; recovery finds
+    # a message whose outcome was unknown by this token.
+    operation_token = models.UUIDField(default=uuid.uuid4)
+    lease_token = models.UUIDField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+    next_eligible_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=100, blank=True, default='')
+    staging_deleted = models.BooleanField(default=False)
+    stored_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['index']
+        constraints = [
+            models.UniqueConstraint(fields=['file', 'index'], condition=models.Q(file__isnull=False),
+                                    name='file_part_index_unique'),
+            models.UniqueConstraint(fields=['upload', 'index'], condition=models.Q(upload__isnull=False),
+                                    name='upload_part_index_unique'),
+            models.CheckConstraint(condition=models.Q(offset__gte=0) & models.Q(size__gte=0),
+                                   name='file_part_range_valid'),
+        ]
+        indexes = [models.Index(fields=['channel', 'message_id'], name='file_part_message_idx')]
+
+    def __str__(self):
+        return f'part {self.index} of {self.file_id or self.upload_id}'
+
+
+class PartReplica(models.Model):
+    """A verified copy of one part in another channel.
+
+    ``file_replica`` is the per-channel umbrella row the existing replica API
+    lists; it is verified only when every part has a verified copy.
+    """
+
+    part = models.ForeignKey(StoredFilePart, on_delete=models.PROTECT, related_name='replicas')
+    file_replica = models.ForeignKey(FileReplica, on_delete=models.PROTECT, related_name='part_replicas')
+    channel = models.ForeignKey(TelegramChannel, on_delete=models.PROTECT, related_name='part_replicas')
+    message_id = models.BigIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=20, default='pending')
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['part', 'channel'], name='unique_part_replica_channel')]
+        indexes = [models.Index(fields=['channel', 'message_id'], name='part_replica_message_idx')]
+
+
+class PartOrphan(models.Model):
+    """A Telegram message that may no longer be needed.
+
+    Messages are queued here (never deleted on the spot) and removed only by
+    files.parts.lifecycle.delete_orphans, which first checks that no part,
+    replica or file still references the message (INV-PRT-004).
+    """
+
+    channel = models.ForeignKey(TelegramChannel, on_delete=models.PROTECT, related_name='part_orphans')
+    message_id = models.BigIntegerField()
+    # The part whose operation token the message carries, when known. The
+    # deleter locks this part row around its reference check, and recovery
+    # locks it around adoption, so the two never interleave (INV-PRT-004).
+    part = models.ForeignKey('StoredFilePart', on_delete=models.SET_NULL, null=True, blank=True,
+                             related_name='orphans')
+    reason = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # '' queued, 'deleting' claimed by a deleter, 'deleted' confirmed gone,
+    # 'referenced' kept because something still uses it.
+    resolution = models.CharField(max_length=32, blank=True, default='')
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['channel', 'message_id'], name='unique_part_orphan_message')]

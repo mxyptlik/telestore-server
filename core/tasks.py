@@ -196,7 +196,11 @@ def cleanup_expired_resumable_uploads(limit=100):
         Q(status__in=[ResumableUpload.STATUS_RECEIVING, ResumableUpload.STATUS_FINALIZING,
                       ResumableUpload.STATUS_EXPIRED], expires_at__lte=now, upload_job__isnull=True)
         | Q(status=ResumableUpload.STATUS_COMPLETED, upload_job__isnull=False),
-    ).exclude(receipt_path='').order_by('expires_at')
+    ).exclude(receipt_path='').exclude(
+        # Split receipts (Stage 2) hold a directory of parts and may still be
+        # storing them after the client left; files.tasks.sweep_split_uploads owns them.
+        chunk_mode=ResumableUpload.MODE_SPLIT,
+    ).order_by('expires_at')
     for pk in list(receipts.values_list('pk', flat=True)[:limit]):
         with transaction.atomic():
             receipt = receipts.select_for_update().filter(pk=pk).first()

@@ -231,3 +231,32 @@ export function parseRetryAfter(value: string | null | undefined): number | null
   if (Number.isNaN(seconds) || seconds < 0) return null;
   return Math.min(seconds, 300);
 }
+
+export type ByteRange = [number, number];
+
+/**
+ * Pick the next piece of a split upload (Stage 2, INV-PRT-006): the lowest
+ * missing bytes, never crossing `windowEnd` (the first byte the server
+ * refuses right now; null when the receipt has no window). Returns the piece
+ * (or null when nothing may be sent until the window moves) and the missing
+ * ranges left. Same function as `take_window_piece` in the Python SDK; both
+ * are pinned by one golden trace.
+ */
+export function takeWindowPiece(
+  missing: ByteRange[],
+  windowEnd: number | null,
+  chunkSize: number
+): { piece: ByteRange | null; remaining: ByteRange[] } {
+  const remaining = missing.map(([s, e]) => [s, e] as ByteRange);
+  if (!remaining.length || chunkSize < 1) return { piece: null, remaining };
+  const [start, rangeEnd] = remaining[0];
+  let end = rangeEnd;
+  if (windowEnd !== null) {
+    if (start >= windowEnd) return { piece: null, remaining };
+    end = Math.min(end, windowEnd);
+  }
+  const stop = Math.min(end, start + chunkSize);
+  if (stop >= remaining[0][1]) remaining.shift();
+  else remaining[0][0] = stop;
+  return { piece: [start, stop], remaining };
+}

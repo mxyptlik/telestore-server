@@ -20,6 +20,23 @@ class RecoveryConflict(ValueError):
     pass
 
 
+def is_split(file):
+    """Files stored in several parts use files/parts/lifecycle.py (Stage 2)."""
+    return (file.part_count or 1) > 1
+
+
+def _split_conflicts():
+    from files.parts.lifecycle import PartLifecycleConflict
+    return PartLifecycleConflict
+
+
+def ensure_unshared(channel_id, message_id, file):
+    """INV-PRT-004: never delete a message another file, part or replica still uses."""
+    from files.parts.pipeline import message_references
+    if message_references(channel_id, message_id, excluding_file=file.pk):
+        raise RecoveryConflict('Another file still references this Telegram message; nothing was deleted.')
+
+
 def event(file, action, actor=None, run=None, **detail):
     return RecoveryEvent.objects.create(file=file, action=action, actor_id_value=actor,
                                         run=run, detail=detail)
@@ -74,6 +91,8 @@ def inspect_copy(channel, message_id):
 
 
 def verified(channel, message_id, file):
+    if is_split(file):
+        raise RecoveryConflict('This file is stored in parts; verify its parts instead.')
     is_primary = channel.pk == file.channel_id and message_id == file.message_id
     if not file.telegram_document_id and not is_primary:
         verified(file.channel, file.message_id, file)
@@ -174,7 +193,14 @@ def backup_file(file_pk, run):
                 continue
             seen.add(dest.channel_id)
             # Suppressed destinations remain intentional policy exceptions.
-            copy_to(file, dest.channel, run)
+            if is_split(file):
+                try:
+                    from files.parts.lifecycle import copy_parts_to
+                    copy_parts_to(file, dest.channel, run)
+                except _split_conflicts() as exc:
+                    raise RecoveryConflict(str(exc)) from exc
+            else:
+                copy_to(file, dest.channel, run)
             if len(seen) >= settings.BACKUP_REPLICA_TARGET:
                 break
         if len(seen) < settings.BACKUP_REPLICA_TARGET:
@@ -237,6 +263,23 @@ def restore(file_pk, actor, destination=None):
         if destination is not None and not can_restore_any:
             raise PermissionError('Only administrators may choose a destination.')
         changed_channel = destination is not None and destination.pk != file.channel_id
+        if is_split(file):
+            if changed_channel:
+                raise RecoveryConflict('Moving a file stored in parts to another channel is not supported yet.')
+            try:
+                from files.parts.lifecycle import restore_parts
+                restore_parts(file)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            with transaction.atomic():
+                file.deleted_at = None
+                file.recoverable_until = None
+                file.is_public = False
+                file.public_expires_at = None
+                file.share_version += 1
+                file.save()
+                event(file, 'restored', actor.pk)
+            return file
         # Only confirmed absence permits same-channel replacement. A timeout is not absence.
         primary_info = None if changed_channel else inspect_copy(file.channel, file.message_id)
         if not changed_channel and primary_info is not None:
@@ -278,6 +321,15 @@ def remove_replica(file_pk, replica_pk, actor):
         replica = file.replicas.select_related('channel').get(pk=replica_pk)
         if replica.status in ('copying', 'uncertain'):
             raise RecoveryConflict('Reconcile uncertain copy before deletion.')
+        if is_split(file):
+            event(file, 'replica_delete_started', actor.pk, replica_id=replica.pk)
+            try:
+                from files.parts.lifecycle import remove_part_replicas
+                remove_part_replicas(file, replica)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            event(file, 'replica_deleted', actor.pk, replica_id=replica.pk)
+            return
         if replica.channel_id == file.channel_id and replica.message_id == file.message_id:
             raise RecoveryConflict('Cannot remove the primary through the replica endpoint.')
         source_for(file, replica.channel_id)
@@ -287,6 +339,7 @@ def remove_replica(file_pk, replica_pk, actor):
         replica.save()
         event(file, 'replica_delete_started', actor.pk, replica_id=replica.pk)
         if replica.message_id:
+            ensure_unshared(replica.channel_id, replica.message_id, file)
             delete_message_via_user_client(replica.channel.chat_id, replica.message_id)
             if inspect_copy(replica.channel, replica.message_id):
                 raise RecoveryConflict('Provider still returns the deleted replica.')
@@ -312,6 +365,19 @@ def purge(file_pk, actor=None):
             raise RecoveryConflict('Legacy backup location is untracked; reconcile before purge.')
         if any(r.status in ('copying', 'uncertain') for r in replicas):
             raise RecoveryConflict('Resolve uncertain copies before purging.')
+        if is_split(file):
+            event(file, 'purge_started', actor)
+            try:
+                from files.parts.lifecycle import purge_parts
+                purge_parts(file)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            event(file, 'purged', actor)
+            return
+        ensure_unshared(file.channel_id, file.message_id, file)
+        for replica in replicas:
+            if replica.message_id:
+                ensure_unshared(replica.channel_id, replica.message_id, file)
         event(file, 'purge_started', actor)
         for replica in replicas:
             if replica.message_id:

@@ -40,6 +40,7 @@ dev = [
     "responses>=0.23.0",
     "python-dotenv>=1.0.0",
     "python-magic>=0.4.27",
+    "hypothesis>=6.100,<7",
 ]
 
 [project.urls]
@@ -56,3 +57,7 @@ packages = ["telestore"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "--import-mode=importlib"
+# Evaluation marker (docs/evaluation/ledger), for running the SDK tests on their own.
+# Registered here rather than in a tests/conftest.py: from the repository root a
+# conftest would load this "tests" package first and hide the root tests.support.
+markers = ["invariant(id): test checks the Invariant Ledger rule with this ID"]

@@ -1,0 +1,1402 @@
+{
+ "flows": {
+  "download": [
+   {
+    "body": {
+     "base64": "LS1kMGFkMGM3ZDRhOTc0ZTQzOWVmNjNiMWMxMWJiZmMwOQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9ImRvd25sb2FkLmJpbiINCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vb2N0ZXQtc3RyZWFtDQoNCgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/DQotLWQwYWQwYzdkNGE5NzRlNDM5ZWY2M2IxYzExYmJmYzA5LS0NCg=="
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=d0ad0c7d4a974e439ef63b1c11bbfc09",
+     "idempotency-key": "24156cdf-b6cb-4254-85d1-657311c75fe1",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/download/{{v4}}/",
+    "response": {
+     "kind": "bytes",
+     "length": 512,
+     "sha256": "110009dcee21620b166f3abfecb5eff7a873be729d1c2d53822e7acc5f34eb9b"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/download/{{v4}}/",
+    "response": {
+     "kind": "bytes",
+     "length": 512,
+     "sha256": "110009dcee21620b166f3abfecb5eff7a873be729d1c2d53822e7acc5f34eb9b"
+    },
+    "status": 200
+   }
+  ],
+  "list": [
+   {
+    "body": {
+     "base64": "LS1lZWQ3ZmYxZjNiMmI0OGFmYTM2M2FmMmQ4ZjkyN2IwNg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9Im9uZS50eHQiDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0Kc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCnNtYWxsIHVwbG9hZCBmcm9tIGFuIG9sZCBTREsKc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwoNCi0tZWVkN2ZmMWYzYjJiNDhhZmEzNjNhZjJkOGY5MjdiMDYtLQ0K"
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=eed7ff1f3b2b48afa363af2d8f927b06",
+     "idempotency-key": "ef0ff109-541f-413b-9057-84ca0953ba31",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "LS0yNzI4ZjAzYzdhYmQ0ZjM4YmQ4NjgwODk2NjhlY2Y2Nw0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9InR3by5iaW4iDQpDb250ZW50LVR5cGU6IGFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbQ0KDQoAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w0KLS0yNzI4ZjAzYzdhYmQ0ZjM4YmQ4NjgwODk2NjhlY2Y2Ny0tDQo="
+    },
+    "defines": {
+     "v5": [
+      "task_id"
+     ],
+     "v6": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=2728f03c7abd4f38bd868089668ecf67",
+     "idempotency-key": "b1b1c62a-b351-4971-940b-e0180456ab38",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v7": [
+      "operation_id"
+     ],
+     "v8": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v5}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/list/?limit=100",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "api_key_id": "number",
+        "api_key_masked": "string",
+        "created_at": "string",
+        "download_url": "string",
+        "file_id": "string",
+        "is_public": "bool",
+        "mime_type": "string",
+        "original_filename": "string",
+        "public_expires_at": "null",
+        "share_download_url": "null",
+        "share_view_url": "null",
+        "size_bytes": "number",
+        "upload_method": "string",
+        "view_url": "string"
+       }
+      ],
+      "has_more": "bool",
+      "next_cursor": "null",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/list/?limit=1",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "api_key_id": "number",
+        "api_key_masked": "string",
+        "created_at": "string",
+        "download_url": "string",
+        "file_id": "string",
+        "is_public": "bool",
+        "mime_type": "string",
+        "original_filename": "string",
+        "public_expires_at": "null",
+        "share_download_url": "null",
+        "share_view_url": "null",
+        "size_bytes": "number",
+        "upload_method": "string",
+        "view_url": "string"
+       }
+      ],
+      "has_more": "bool",
+      "next_cursor": "string",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/list/?limit=1&cursor={{v6}}",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "api_key_id": "number",
+        "api_key_masked": "string",
+        "created_at": "string",
+        "download_url": "string",
+        "file_id": "string",
+        "is_public": "bool",
+        "mime_type": "string",
+        "original_filename": "string",
+        "public_expires_at": "null",
+        "share_download_url": "null",
+        "share_view_url": "null",
+        "size_bytes": "number",
+        "upload_method": "string",
+        "view_url": "string"
+       }
+      ],
+      "has_more": "bool",
+      "next_cursor": "null",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/list/?limit=100",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "api_key_id": "number",
+        "api_key_masked": "string",
+        "created_at": "string",
+        "download_url": "string",
+        "file_id": "string",
+        "is_public": "bool",
+        "mime_type": "string",
+        "original_filename": "string",
+        "public_expires_at": "null",
+        "share_download_url": "null",
+        "share_view_url": "null",
+        "size_bytes": "number",
+        "upload_method": "string",
+        "view_url": "string"
+       }
+      ],
+      "has_more": "bool",
+      "next_cursor": "null",
+      "status": "string"
+     }
+    },
+    "status": 200
+   }
+  ],
+  "share": [
+   {
+    "body": {
+     "base64": "LS1mN2YwMzlhNTVkZDI0NjcxYmM1Y2U5MjY4OGVjMTEwMA0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9InNoYXJlLnR4dCINCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCnNtYWxsIHVwbG9hZCBmcm9tIGFuIG9sZCBTREsKc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCg0KLS1mN2YwMzlhNTVkZDI0NjcxYmM1Y2U5MjY4OGVjMTEwMC0tDQo="
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=f7f039a55dd24671bc5ce92688ec1100",
+     "idempotency-key": "028465fd-d0c8-4a92-aaf6-bd5cd249ef66",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "json": {
+      "is_public": true
+     }
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/json",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/share/{{v4}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "file_id": "string",
+      "is_public": "bool",
+      "public_expires_at": "null",
+      "share_download_url": "string",
+      "share_view_url": "string",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "json": {
+      "expires_in_seconds": 3600,
+      "is_public": true
+     }
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/json",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/share/{{v4}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "file_id": "string",
+      "is_public": "bool",
+      "public_expires_at": "string",
+      "share_download_url": "string",
+      "share_view_url": "string",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "json": {
+      "is_public": false
+     }
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/json",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/share/{{v4}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "file_id": "string",
+      "is_public": "bool",
+      "public_expires_at": "null",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "status": "string"
+     }
+    },
+    "status": 200
+   }
+  ],
+  "trash": [
+   {
+    "body": {
+     "base64": "LS02NjA3ODhkYTVkZGY0M2MwOTQyODI5MDA4MmU4NjQwYw0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9InRyYXNoLnR4dCINCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCnNtYWxsIHVwbG9hZCBmcm9tIGFuIG9sZCBTREsKc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCg0KLS02NjA3ODhkYTVkZGY0M2MwOTQyODI5MDA4MmU4NjQwYy0tDQo="
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=660788da5ddf43c09428290082e8640c",
+     "idempotency-key": "cccb0c99-9f73-4c30-aedb-72e52b4fd7f9",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "DELETE",
+    "path": "/files/delete/{{v4}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "admin_only": "bool",
+      "can_permanently_delete": "bool",
+      "deleted_at": "string",
+      "display_name": "string",
+      "file_id": "string",
+      "message": "string",
+      "original_filename": "string",
+      "owner_can_restore": "bool",
+      "purged_at": "null",
+      "recoverable_until": "string",
+      "retained_after_expiry": "bool",
+      "size_bytes": "number",
+      "status": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/trash/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "admin_only": "bool",
+        "can_permanently_delete": "bool",
+        "deleted_at": "string",
+        "display_name": "string",
+        "file_id": "string",
+        "original_filename": "string",
+        "owner_can_restore": "bool",
+        "purged_at": "null",
+        "recoverable_until": "string",
+        "retained_after_expiry": "bool",
+        "size_bytes": "number"
+       }
+      ],
+      "next_cursor": "null"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/restore/{{v4}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "public_expires_at": "null",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "status": "string",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/list/?limit=100",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "files": [
+       {
+        "api_key_id": "number",
+        "api_key_masked": "string",
+        "created_at": "string",
+        "download_url": "string",
+        "file_id": "string",
+        "is_public": "bool",
+        "mime_type": "string",
+        "original_filename": "string",
+        "public_expires_at": "null",
+        "share_download_url": "null",
+        "share_view_url": "null",
+        "size_bytes": "number",
+        "upload_method": "string",
+        "view_url": "string"
+       }
+      ],
+      "has_more": "bool",
+      "next_cursor": "null",
+      "status": "string"
+     }
+    },
+    "status": 200
+   }
+  ],
+  "upload_large_resumable": [
+   {
+    "body": {
+     "json": {
+      "filename": "large.bin",
+      "mime_type": "application/octet-stream",
+      "sha256": "110009dcee21620b166f3abfecb5eff7a873be729d1c2d53822e7acc5f34eb9b",
+      "size_bytes": 512
+     }
+    },
+    "defines": {
+     "v1": [
+      "upload_id"
+     ],
+     "v2": [
+      "sha256"
+     ]
+    },
+    "headers": {
+     "content-type": "application/json",
+     "idempotency-key": "5a3c3c39-6f0e-4d39-9a51-1b2c3d4e5f60",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/api/resumable/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 201
+   },
+   {
+    "body": {
+     "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+Pw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "0",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+fw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "64",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+vw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "128",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "192",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+Pw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "256",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+fw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "320",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+vw=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "384",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    },
+    "defines": {},
+    "headers": {
+     "content-type": "application/offset+octet-stream",
+     "upload-offset": "448",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "PATCH",
+    "path": "/files/upload/api/resumable/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "chunk_max_bytes": "number",
+      "chunk_mode": "string",
+      "expires_at": "string",
+      "job_id": "null",
+      "max_parallel_chunks": "number",
+      "offset": "number",
+      "received_bytes": "number",
+      "sha256": "string",
+      "size_bytes": "number",
+      "status": "string",
+      "supports_parallel_chunks": "bool",
+      "task_id": "null",
+      "upload_id": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "task_id"
+     ],
+     "v4": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/api/resumable/{{v1}}/complete/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v5": [
+      "operation_id"
+     ],
+     "v6": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v3}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   }
+  ],
+  "upload_small": [
+   {
+    "body": {
+     "base64": "LS0wZjY5Y2E3YjJlZDg0NzA3ODVlYjgxNzhmMmUyNTkxZQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9InNtYWxsLnR4dCINCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCnNtYWxsIHVwbG9hZCBmcm9tIGFuIG9sZCBTREsKc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCg0KLS0wZjY5Y2E3YjJlZDg0NzA3ODVlYjgxNzhmMmUyNTkxZS0tDQo="
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=0f69ca7b2ed8470785eb8178f2e2591e",
+     "idempotency-key": "bdd74cff-712c-43e6-a697-c66f2413fa5b",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   }
+  ],
+  "upload_status": [
+   {
+    "body": {
+     "base64": "LS0xYmU1NTBhYzJjYTE0NTc5YmRkOTM0ZjM2Y2QzN2Y1Ng0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWxlIjsgZmlsZW5hbWU9InN0YXR1cy50eHQiDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCg0Kc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwpzbWFsbCB1cGxvYWQgZnJvbSBhbiBvbGQgU0RLCnNtYWxsIHVwbG9hZCBmcm9tIGFuIG9sZCBTREsKc21hbGwgdXBsb2FkIGZyb20gYW4gb2xkIFNESwoNCi0tMWJlNTUwYWMyY2ExNDU3OWJkZDkzNGYzNmNkMzdmNTYtLQ0K"
+    },
+    "defines": {
+     "v1": [
+      "task_id"
+     ],
+     "v2": [
+      "upload_id"
+     ]
+    },
+    "headers": {
+     "content-type": "multipart/form-data; boundary=1be550ac2ca14579bdd934f36cd37f56",
+     "idempotency-key": "0f9b1f43-2a68-4c47-8a7e-9d6f2b1c3e4a",
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "POST",
+    "path": "/files/upload/?async=true",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "message": "string",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number"
+     }
+    },
+    "status": 202
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {
+     "v3": [
+      "operation_id"
+     ],
+     "v4": [
+      "file_id"
+     ]
+    },
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/status/{{v1}}/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "base64": ""
+    },
+    "defines": {},
+    "headers": {
+     "x-api-key": "{{api_key}}"
+    },
+    "method": "GET",
+    "path": "/files/upload/requests/0f9b1f43-2a68-4c47-8a7e-9d6f2b1c3e4a/",
+    "response": {
+     "kind": "json",
+     "shape": {
+      "api_key_masked": "string",
+      "api_key_name": "string",
+      "created_at": "string",
+      "download_url": "string",
+      "file_id": "string",
+      "is_public": "bool",
+      "is_stuck": "bool",
+      "mime_type": "string",
+      "next_eligible_at": "string",
+      "next_poll_after_seconds": "number",
+      "operation_id": "string",
+      "original_filename": "string",
+      "phase": "string",
+      "phase_started_at": "string",
+      "public_expires_at": "null",
+      "reason_code": "null",
+      "requires_review": "bool",
+      "retry_allowed": "bool",
+      "share_download_url": "null",
+      "share_view_url": "null",
+      "size_bytes": "number",
+      "state_version": "number",
+      "status": "string",
+      "task_id": "string",
+      "upload_id": "number",
+      "upload_method": "string",
+      "view_url": "string"
+     }
+    },
+    "status": 200
+   }
+  ]
+ },
+ "recorded_with": "tests/support/sdk_transcripts.py",
+ "sdk_version": "0.2.3"
+}

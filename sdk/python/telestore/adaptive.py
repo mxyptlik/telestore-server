@@ -231,3 +231,30 @@ def parse_retry_after(value) -> Optional[float]:
     if seconds != seconds or seconds < 0:
         return None
     return min(seconds, 300.0)
+
+
+def take_window_piece(missing, window_end, chunk_size):
+    """Pick the next piece of a split upload (Stage 2, INV-PRT-006).
+
+    ``missing`` is the sorted list of ``[start, end)`` ranges still to send;
+    ``window_end`` is the first byte the server refuses right now (``None``
+    when the receipt has no window). The lowest missing bytes always go first,
+    and a piece never crosses ``window_end``. Returns ``(piece, remaining)``
+    where ``piece`` is ``(start, end)`` or ``None`` when nothing may be sent
+    until the window moves. The browser client has the same function
+    (``takeWindowPiece``); both are pinned by the same golden trace.
+    """
+    remaining = [list(item) for item in missing]
+    if not remaining or chunk_size < 1:
+        return None, remaining
+    start, end = remaining[0]
+    if window_end is not None:
+        if start >= window_end:
+            return None, remaining
+        end = min(end, window_end)
+    stop = min(end, start + chunk_size)
+    if stop >= remaining[0][1]:
+        remaining.pop(0)
+    else:
+        remaining[0][0] = stop
+    return (start, stop), remaining

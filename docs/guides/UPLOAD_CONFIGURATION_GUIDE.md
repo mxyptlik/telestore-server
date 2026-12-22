@@ -84,7 +84,7 @@ Receipts are isolated by the creating API key, including keys owned by the same 
 
 | Setting | Default | What it controls | Change it when |
 | --- | ---: | --- | --- |
-| `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Upper bound for new files. The effective limit also considers both active byte budgets and the per-file scratch limit for S3. The browser reads the effective limit from the session response. | Raise only after checking the configured Telegram transports. The client ceiling is 2 GiB. |
+| `UPLOAD_MAX_FILE_BYTES` | 2,097,152,000 bytes (2,000 MiB) | Upper bound for new files. The effective limit also considers both active byte budgets and the per-file scratch limit for S3. The browser reads the effective limit from the session response. | Raise only after checking the configured Telegram transports. Above 2 GiB requires `split_uploads` (see *Big files* above). |
 | `UPLOAD_STAGING_BACKEND` | `filesystem` | Durable upload handoff backend: `filesystem` or `s3`. | Use `s3` before web and workers run on separate machines. |
 | `UPLOAD_STAGING_DIR` | `upload_staging` | Local authoritative staging directory. | Move it to a durable mounted disk. |
 | `UPLOAD_SCRATCH_DIR` | `upload_scratch` | Temporary worker-local copy when an object-store source needs a path. | Put it on a writable local disk. |
@@ -133,6 +133,35 @@ Receipts are isolated by the creating API key, including keys owned by the same 
 | `TELEGRAM_FLOOD_WAIT_MAX_SECONDS` | 120 | Longest Telegram FloodWait the part uploader waits out. All part requests of that transfer pause together, then the same part is resent. Longer waits fail the attempt and the job retry schedule applies. Short waits (below Telethon's `flood_sleep_threshold`, 60 s) are slept by Telethon itself. | Lower to free workers sooner under heavy throttling. |
 | `TELEGRAM_FLOOD_WAIT_MAX_EVENTS` | 5 | FloodWaits absorbed per transfer before giving up to the job retry policy. | Keep small so a throttled session does not hold a worker indefinitely. |
 | `TELEGRAM_USER_SESSION_LOCK_TIMEOUT` | 600 seconds | Maximum wait acquiring the session-file owner lock. | Lower to fail deployment mistakes sooner. |
+
+### Big files: storing one file in several parts (Stage 2)
+
+Telegram stores at most 2 GiB in one message. With the `split_uploads` feature flag on, a file can be larger: it is received as usual (parallel resumable chunks), grouped into **parts** of `UPLOAD_PART_SIZE_BYTES`, and every part is stored as its own Telegram message. Downloads and range requests read across the parts; the file looks like any other file to users. The flag is **off by default**; with it off nothing changes. Rollout steps are in [BIG_FILES_ROLLOUT.md](BIG_FILES_ROLLOUT.md).
+
+How a split upload works:
+
+1. The client creates a resumable receipt with `"parallel": true, "split": true` (the web app does this for files above 2 GiB when the session reports `upload_split.enabled`; the next Python SDK release does it with `upload_resumable(..., split=True)`). The receipt reports `chunk_mode: "split"`, `part_size`, `part_window`, `part_count` and `window_end`.
+2. Chunks may arrive in any order, but only inside the **part window**: the lowest `part_window` parts whose staging bytes still exist. A chunk that ends beyond `window_end` gets HTTP 429 `part_window_full` with `Retry-After`; nothing is written. Clients send the lowest missing bytes first and wait for the window to move. Disk use per upload is therefore at most `part_window × part_size`, whatever the file size.
+3. When all bytes of a part are on disk, its SHA-256 is recorded and a worker (`files.tasks.transfer_part_task`, on the Telegram session queue) uploads it under a lease. Confirmed failures and FloodWaits are retried with backoff; an unknown outcome (timeout) is resolved by looking the message up by the part's operation token after the lease expires, before anything is sent again.
+4. The whole-file SHA-256 is folded part by part, in order, and its state is persisted, so a part's staging bytes can be deleted as soon as the part is stored and hashed.
+5. After `POST …/complete/` the receipt is `finalizing` (HTTP 202) and needs no client. When every part is stored and the digest matches, the file is created (`completed`, with `file_id`) in one transaction. A digest mismatch ends as `failed` with `error_code`. Clients poll `GET` on the receipt; there is no task ID for split uploads.
+
+Every Telegram deletion of a part message (abandoned upload, purge, replica removal, duplicate send) goes through a queue (`PartOrphan`): a deleter claims the row, re-checks that no file, part, replica or active upload still references the message, and only then deletes it. `python manage.py check_part_invariants` (also run every 10 minutes by Celery beat) checks the Stage 2 ledger rules against the database and raises a critical operational alert on any violation.
+
+| Setting | Default | What it controls | Change it when |
+| --- | ---: | --- | --- |
+| `FEATURE_FLAGS['split_uploads']` (`FEATURE_SPLIT_UPLOADS`) | off | Split receipts, files above 2 GiB, part storage and multi-part reads. | Turn on following the rollout guide. Existing files are already one-part files (migration 0025) and read exactly as before. |
+| `UPLOAD_MAX_FILE_BYTES` | 2,000 MiB | Largest file. Above 2 GiB only with `split_uploads` on (startup fails otherwise); at most 1 TiB. Single-message paths stay capped at 2 GiB whatever this says. | Suggested with the flag on: 50 GiB (`53687091200`). |
+| `UPLOAD_PART_SIZE_BYTES` | 1 GiB | Size of each part (multiple of 64, 64 KiB–2 GiB). Recorded per upload, so changing it affects new uploads only. | Smaller parts retry faster and use less staging disk; larger parts mean fewer messages. |
+| `UPLOAD_PART_WINDOW` | 2 | Parts of one upload that may hold staging bytes at once (1–16). Staging per upload ≤ window × part size. | Raise for throughput when disk allows; 1 is the most disk-frugal. |
+| `UPLOAD_PART_LEASE_SECONDS` | 300 | Lease of a part transfer; renewed by a heartbeat while the worker lives. | Keep well above the heartbeat (a third of the lease). |
+| `UPLOAD_PART_MAX_ATTEMPTS` | 8 | Automatic attempts per part. After that the part is *parked*: the receipt reports `parts_failed` and the owner can retry it. | Raise if Telegram is often unavailable for long periods. |
+| `UPLOAD_PART_RETRY_MAX_SECONDS` | 600 | Ceiling of the per-part exponential backoff (5 s, 10 s, 20 s …). | |
+| `UPLOAD_SPLIT_USERS` | empty (everyone) | Rollout list: empty = every account, `superusers` = superusers only, or a comma-separated list of usernames. | Use `superusers` for the owner-only rollout step. |
+| `UPLOAD_SPLIT_ALLOW_SLOW_HASH` | `False` | Split uploads need the OpenSSL SHA-256 midstate backend to persist the running hash; without it they stay off unless this is set (pure-Python hashing is far slower). | Only for testing on a machine without a usable libcrypto. |
+| `UPLOAD_USER_QUOTA_BYTES` | 0 (no quota) | Per-user storage quota: live and trashed files plus open receipts. New uploads beyond it get HTTP 413 `storage_quota_exceeded`. The usage page reports `quota_bytes` and `quota_used_bytes` when set. | Set when accounts must not grow without bound. |
+
+Known limits of this release: a multi-part file cannot be restored into a different channel (restore into its own channel works, including re-copying lost parts from verified replicas); owner-console retry of a parked part is available as `files.parts.pipeline.retry_parked_part(part_id)` from a Django shell, not yet as a console button; cross-file deduplication of parts is not implemented (the duplicate pre-check above still only skips uploads).
 
 ## 4. S3-compatible staging
 

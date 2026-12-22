@@ -116,6 +116,8 @@ Leaving `chunk_size` unset lets the client size chunks. When resuming a parallel
 
 The client rejects files above the application ceiling of 2 GiB (2,147,483,648 bytes) with `FileSizeError`. Standard deployments default to 2,000 MiB (2,097,152,000 bytes) because of Telegram's part-count limit, and operators can set a lower limit. A deployment limit below the file size is reported as `UploadError`.
 
+**Next release (not in 0.2.3):** servers with big files enabled store larger files as several parts. Pass `split=True` to `upload_resumable()` or `upload_resumable_async()` to use them; files up to 1 TiB are then accepted by the client and the server's own limit applies. Chunks are sent lowest offset first and never beyond the server's part window, and the call returns once every part is stored (`upload_resumable_async()` returns `{"status": "completed", "file_id": ...}`; there is no task ID). Without `split=True` nothing changes.
+
 ## Downloads
 
 ```python

@@ -1,0 +1,123 @@
+# Stage 2: big files split into parts. Format: see README.md in this folder.
+# Design properties live in specs/upload/Parts.tla and specs/upload/PartRanges.tla.
+# Production monitors are the reconciler checks in files/parts/monitors.py
+# (management command `check_part_invariants`, periodic task
+# `files.tasks.check_part_invariants_task`).
+
+- id: INV-PRT-001
+  rule: >-
+    A file is ready only if all parts 0..n-1 are stored, the part sizes sum to
+    the file size, and the whole-file sha256 matches.
+  area: parts
+  tier: A
+  design:
+    - specs/upload/Parts.tla#ReadyImpliesComplete
+  monitor: ready_files_have_all_parts
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-002
+  rule: >-
+    The parts of one file cover its byte range exactly: no gaps, no overlaps,
+    ordered by offset.
+  area: parts
+  tier: A
+  design:
+    - specs/upload/Parts.tla#PartsCoverFile
+    - specs/upload/PartRanges.tla#LayoutTiles
+  monitor: part_ranges_tile_file
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-003
+  rule: >-
+    Each stored part's bytes match its recorded sha256.
+  area: parts
+  tier: A
+  design:
+    - specs/upload/Parts.tla#StoredPartMatchesHash
+  monitor: stored_parts_have_hash_and_location
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-004
+  rule: >-
+    A Telegram message holding a part is never deleted while any file version,
+    trash entry, replica record, active upload or dedup reference uses it.
+  area: deletion
+  tier: A
+  design:
+    - specs/upload/Parts.tla#NoReferencedMessageDeleted
+  monitor: orphan_part_messages
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-005
+  rule: >-
+    For any byte range request, the bytes served equal that slice of the
+    original file.
+  area: parts
+  tier: A
+  design:
+    - specs/upload/PartRanges.tla#ServedEqualsSlice
+  monitor: part_ranges_tile_file
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-006
+  rule: >-
+    Staging holds at most W parts per upload (bounded disk). The server refuses
+    chunks beyond the window instead of filling the disk.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Parts.tla#WindowBound
+  monitor: uploads_within_window
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-007
+  rule: >-
+    Any crash leaves every part in exactly one of missing, staged, transferring
+    (leased) or stored. Recovery moves each forward or back, never to stored
+    without confirmation.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Parts.tla#CrashSafeStates
+  monitor: stale_part_staging
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-008
+  rule: >-
+    Existing single-message files behave exactly as before (they are one-part
+    files).
+  area: compat
+  tier: A
+  design:
+    - specs/upload/PartRanges.tla#SinglePartIsIdentity
+  monitor: single_part_mirrors_file
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-PRT-009
+  rule: >-
+    Liveness: if Telegram eventually accepts requests, every fully received
+    upload eventually becomes ready or a clearly failed, retryable state.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Parts.tla#UploadsComplete
+  monitor: stalled_split_uploads
+  added: "Stage 2, 2026-12"
+  status: active
+  escapes: []

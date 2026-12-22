@@ -1,0 +1,283 @@
+# Evaluation results: evidence log
+
+What was run, on what, and what it found. Each run adds a dated section; older
+sections are never rewritten, only corrected with a visible note. The method is
+[PHILOSOPHY.md](PHILOSOPHY.md); how to reproduce each number is [HOW-TO.md](HOW-TO.md).
+
+Wording follows the philosophy's honesty rule: **proven** means TLC exhausted the
+stated finite model; **tested** means generated or example tests passed;
+**observed** means a monitor or a run saw it. Nothing here claims "bug-free".
+
+---
+
+## Run 1: Stage E foundation, applied to Stage 1 (parallel resumable chunks)
+
+| | |
+|---|---|
+| Date | 2026-12-20 |
+| Branch / commit | `feat/stage-e-evaluation`, numbers taken at `4168578` (code under test unchanged since `94c26ca`, the F-2 fix) |
+| Machine | Windows 10 Pro 19045, Intel Core i7-6600U (2 cores, 4 threads), shared with other jobs during the run, so timings are pessimistic |
+| Python | 3.11.1 (Django 5.2.20, Hypothesis 6.177.1) |
+| Node | 24.11.1 (Vitest 5.1.2, fast-check 4.11.1, Stryker 10.2.0) |
+| TLA+ | TLC from `tla2tools.jar` v1.8.0 (sha256 `b6cd3c35…6da6f7`, verified), OpenJDK 21.0.13 |
+
+### Scope
+
+Stage 1 is the parallel resumable chunk upload: `files/parallel_chunks.py`, the
+resumable endpoints in `files/views.py`, the SDK and browser adaptive
+controllers (`sdk/python/telestore/adaptive.py`, `frontend/src/lib/adaptiveUpload.ts`)
+and the browser resumable engine. The 11 seed rules were written down and
+checked where a layer already applies; Stage 1 added 11 rules (`INV-CHK-001`…`008`,
+`INV-ADP-001`…`003`).
+
+### Suites (L3 and everything tagged)
+
+| Suite | Before Stage E | Now |
+|---|---|---|
+| backend + SDK `python -m pytest -q` (SQLite) | 597 passed, 12 skipped (+ 8 crashpoint unit tests) | 684 passed, 13 skipped, 1 xfailed (S-1), 75 subtests |
+| SDK alone (`sdk/python`) | n/a | 140 passed |
+| frontend vitest | 119 tests / 21 files | 135 tests / 25 files passed; `tsc --noEmit`, eslint and the vite build clean |
+
+Skips: PostgreSQL-only tests (run in CI), and the transcript *recorder*, which
+needs an old SDK source directory.
+
+### L1: the ledger
+
+22 rules: 15 Tier A, 7 Tier B, none retired. By area: uploads 9 A + 5 B (Stage 1
+adds 11 of these), compat 2 A, deletion 2 A, access 1 A, sharing 1 A,
+observability 1 B, operations 1 B. 60 test tags; 0 escapes recorded.
+`python tools/check_invariant_ledger.py`: **OK, 0 errors, 0 warnings**.
+
+```
+ID           Tier Status   Design   Tests  Monitor                              Layers
+--------------------------------------------------------------------------------------
+INV-ACC-001  A    active   planned      1  planned                              L3
+INV-ADP-001  B    active   -            6  -                                    L3,L4
+INV-ADP-002  B    active   -            5  -                                    L3,L4
+INV-ADP-003  B    active   -            5  -                                    L4
+INV-CHK-001  A    active   2            4  completed_receipts_match_job         L2,L4,L5,L9
+INV-CHK-002  A    active   2            3  completed_receipts_match_job         L2,L3,L4,L5,L9
+INV-CHK-003  A    active   2            3  receipt_ranges_well_formed           L2,L3,L4,L5,L9
+INV-CHK-004  A    active   1            3  receipt_ranges_well_formed           L2,L4,L5,L9
+INV-CHK-005  A    active   planned      3  planned                              L4,L5,L6
+INV-CHK-006  B    active   1            3  -                                    L2,L4,L5
+INV-CHK-007  A    active   2            2  one_job_per_receipt                  L2,L4,L5,L9
+INV-CHK-008  B    active   1            3  finalizing_receipts_not_stuck        L2,L4,L5,L9
+INV-CMP-001  A    active   planned      1  planned                              L5,L6
+INV-DEL-001  A    active   planned      1  no_purge_before_recovery_deadline    L5,L9
+INV-DEL-002  A    active   planned      1  trashed_files_have_recovery_deadline L5,L9
+INV-OBS-001  B    active   -            1  -                                    L3
+INV-OPS-001  B    active   -            1  -                                    L3
+INV-SHR-001  A    active   planned      1  planned                              L3
+INV-UPL-001  A    active   1            3  completed_receipts_match_job         L2,L4,L5,L9
+INV-UPL-002  A    active   1            3  one_job_per_receipt                  L2,L5,L9
+INV-UPL-003  A    active   planned      2  successful_jobs_have_files           L5,L9
+INV-UPL-004  A    active   2            5  finalizing_receipts_not_stuck        L2,L4,L5,L9
+
+22 rules (22 active, 0 planned, 0 retired); 60 tagged tests
+
+Layer coverage of active rules (% of rules with at least one check in that layer):
+  Tier  Rules     L2     L3     L4     L5     L6     L9
+  A        15    53%    27%    53%    87%    13%    73%
+  B         7    29%    57%    71%    29%     0%    14%
+  C         0      -      -      -      -      -      -
+
+OK
+```
+
+Layer coverage counts only tests tagged with a rule ID (see limits). Tier A rules
+still without a model or monitor have `planned:` entries in `BACKLOG.md`.
+
+### L2: TLC (run fresh for this log)
+
+`python tools/run_tlc.py --json …` on `specs/upload/Chunks.tla`, every config, `-workers auto`:
+
+| Config | Expected | Result | States generated | Distinct states | Depth / trace | Time |
+|---|---|---|---|---|---|---|
+| `Chunks.cfg` (main safety, CI) | pass | **pass** | 8,221,141 | 1,794,352 | depth 54 | 122 s |
+| `ChunksLiveness.cfg` (progress, CI) | pass | **pass** | 66,794 | 19,044 | depth 30 | 15 s |
+| `ChunksF1.cfg` (lease assumption dropped, CI) | violation `NoConcurrentOverlap` | **violation, as expected** | 3,007 | 1,375 | trace of 8 states | 5 s |
+| `ChunksF2.cfg` (pre-fix design, CI) | violation `NoConcurrentOverlap` | **violation, as expected** | 296,194 | 74,247 | trace of 19 states | 10 s |
+| `ChunksF1Safe.cfg` (what holds without the lease, nightly) | pass | **pass** | 30,358,857 | 6,240,390 | depth 62 | 327 s |
+
+Proven for these models: the 11 safety properties (`TypeOK`,
+`RecordedBytesAreClientBytes`, `DuplicateNeverRewrites`, `NoConcurrentOverlap`,
+`RecordedNeverRewritten`, `RecordedDisjoint`, `FinalizeImpliesComplete`,
+`FinalizeImpliesHashMatch`, `InflightBounded`, `AtMostOneJob`,
+`LinkedJobIsTheReceiptJob`) and the liveness property `EventuallyFinalized`.
+Counterexamples found by TLC while the model was written: F-1, F-2, L-1, L-2 and
+M-1 (see Findings). Passing models give identical counts on every run; for the two
+violation configs the count at the moment TLC stops varies slightly with thread
+timing (the counterexample length does not).
+
+### L4: property and stateful tests
+
+| Suite | What it generates | CI setting | Deep run today | Failures |
+|---|---|---|---|---|
+| `tests/files/test_eval_chunk_machine.py` (Hypothesis `RuleBasedStateMachine`, action names from `Chunks.tla`) | interleaved chunk reservations, writes, commits, duplicate and wrong-byte chunks, finalize, lease expiry within the lease assumption; the real views and `parallel_chunks` against an independent model, all chunk invariants checked after every step | `ci`: 60 runs of up to 25 steps, derandomized (65 s) | not run locally (estimated over an hour at the `nightly` profile on this laptop; the nightly job runs it) | 0 |
+| `sdk/python/tests/test_eval_adaptive_properties.py` (Hypothesis) | random controller options and event scripts (successes of any size and time, failures, timeouts, 429 with any Retry-After) | 200 examples per property | `nightly`: 5,000 examples per property, 4 properties, 20,000 passing (163 s) | 0 |
+| `frontend/tests/evaluation/adaptiveProperties.test.ts` (fast-check, fixed seed) | the same for the browser controller | 200 / 200 / 1,000 runs | 2,000 / 2,000 / 10,000 runs | 0 |
+| `frontend/tests/evaluation/resumableEngine.test.ts` (fast-check, fixed seed) | file sizes, chunk limits, parallelism, injected network/5xx/429 failures, a "stale tab" recording ranges during the upload; the real browser engine against an in-memory server | 40 runs | 2,000 runs (all 4 evaluation files: 343 s) | 0 |
+| INV-ADP-002 differential fixture | 60 seeded scenarios, 3,355 events: 30 arbitrary scripts and 30 on a simulated link with shared capacity and capacity drops | replayed through the TypeScript controller on every run | — | 0 decision differences; decisions exercised: 54 probes, 19 rejected probes, 3 latency rises, 70 backoffs |
+
+Hypothesis and fast-check found **no failures** in this run. The deep runs first
+failed on **time limits only** (2 min for the engine property, vitest's 5 s
+default for the controller properties): the nightly job would have gone red for
+that reason, not for a property. The limits now scale with the run count.
+
+Why so few finds: the Stage 1 code had already been through review, and the
+one design bug was found earlier by TLC (F-2). The state machine checks the code
+against the same rules, so it confirms the fixed design is what the code does; it
+also respects the lease assumption, so it cannot reproduce F-1 (pinned by a
+dedicated test instead).
+
+### L5: crash everywhere
+
+There are 8 registered crashpoints, all in `files/views.py`:
+`chunk_reserved_before_write`, `chunk_written_before_commit`,
+`chunk_committed_before_response`, `sequential_chunk_appended_before_commit`,
+`finalize_marked_before_staging`, `staging_written_before_job`,
+`finalize_staged_before_link`, `finalize_linked_before_cleanup`.
+
+`tests/files/test_eval_chunk_faults.py` crashes a parallel upload at each of the
+7 points on its path, and a sequential upload at each of the 5 points on its path.
+After each crash the process "restarts", the client resumes and finalizes, and
+the receipt invariants are checked. All 12 crash runs recover with the right bytes
+and exactly one job. A further test fails if a registered crashpoint is not reached
+by any fault test (it passes: 8 of 8 reached).
+
+### L6: SDK transcript replay
+
+Released SDK 0.2.2 and 0.2.3 were each recorded running 7 flows (small upload,
+resumable large upload, status, download, list, share, trash and restore): 39
+HTTP exchanges per version. Every run replays all 78 against today's server and
+checks status codes, every JSON field the old client read, and downloaded bytes.
+Result: all replay unchanged. A control test removes one response field and
+confirms the replay notices.
+
+### L7: mutation testing
+
+Bar: 70% of mutants detected (PHILOSOPHY.md section 6). Score = (killed + timed out) / all mutants.
+
+| Module | Tool | Mutants | Score | Status |
+|---|---|---|---|---|
+| `frontend/src/lib/adaptiveUpload.ts` | Stryker 10.2.0 (`npx stryker run`) | 260 | first run **90.0%** (217 killed, 17 timed out, 26 survived); after the new tests **97.7%** (229 killed, 25 timed out, 6 survived) | above the bar |
+| `sdk/python/telestore/adaptive.py` | ad-hoc AST mutator (see below), **not mutmut** | 156 | first pass 89.7% (140 of 156); after the new tests **93.6%** (146 of 156) | above the bar, with the caveat below |
+| `files/parallel_chunks.py` | mutmut 3.10.0 (nightly CI only) | not run | **no score yet** | the nightly `mutation-python` job will produce the first number |
+
+**Why there is no mutmut number.** mutmut 3 needs `fork`, which native Windows
+lacks, and the WSL distribution on this machine has neither `pip` nor `venv` and
+timed out repeatedly while starting. `setup.cfg` and the nightly workflow are in
+place, but have not run yet (nothing was pushed). As a stand-in for the SDK
+controller only, a small script applied mutmut-style mutations to the AST of
+`adaptive.py` one at a time (arithmetic and comparison operator swaps, `and`/`or`,
+dropped `not`, constants +1, strings changed, `return x` to `return None`) and ran
+the four SDK test files that exercise it (Hypothesis at the `dev` profile). Four
+generated mutants were no-ops (`return None` to `return None`) and are excluded.
+This number is indicative, not comparable with mutmut's. `parallel_chunks.py` was
+not mutated locally: its tests take about 5 minutes a run on this machine, so
+about 150 mutants would take most of a day.
+
+**What the survivors taught us.** The first runs found gaps that the new tests
+`frontend/tests/evaluation/adaptiveEdges.test.ts` and
+`sdk/python/tests/test_eval_adaptive_edges.py` now close, in both languages:
+the latency-rise rule could be changed to use total instead of mean latency, or
+to ignore whether throughput rose, without any test noticing; progress-speed
+sampling could sample every call or multiply instead of divide; `nextChunkSize`
+ignored its argument without failing a test; the inclusive 2 s / 5 s chunk-time
+bounds, the latency step size, the 64 KiB alignment exception, the default 16 MiB
+maximum, an empty acknowledgement, the initial backoff and the browser clock's
+seconds unit were unchecked.
+
+**Remaining survivors and why they stay.**
+
+| Where | Mutant | Why it is left |
+|---|---|---|
+| TS 155/157, Py 148/155/156 | `<` to `<=` (or `>` to `>=`) on the 10% gain and 1.5x latency thresholds | Differ only when a float product is exactly equal; not reachable with measured rates |
+| TS 156 | `lastTput !== null` forced true | `lastTput` is null only on the first decision, when there is no latency baseline yet, so the rule cannot fire either way (equivalent) |
+| TS 222 (3), Py 218 | the `speed <= 0` half of the ETA guard | speed is never negative and 0 is already caught by `!speed` (equivalent) |
+| Py 218 | `speed <= 0` to `speed <= 1` | ETA would be unknown below 1 byte/s instead of absurdly large; harmless |
+| Py 161 | `lat < baseline` to `<=` | assigns the same value (equivalent) |
+| Py 90 (3) | the `>= 128 KiB` alignment guard (`>`, `/ 2`, `* 3`) | values below 128 KiB occur only when the maximum is below 1 MiB, where the chunk always equals the maximum and the second condition is false (equivalent) |
+| Py 67 | `max(1, chunk_max)` to `max(2, ...)` | differs only for a server maximum of 0 or 1 byte; not worth a test |
+
+Timeouts count as detected (Stryker's rule). Most are mutants that make a
+simulation loop forever; on this loaded machine some may be slow rather than
+looping, so the 97.7% is an upper estimate. The first Stryker run timed out in its
+initial test run for that reason, which is why `vitest.stryker.config.js` raises
+the timeout and leaves out the component tests.
+
+### L9: production monitors
+
+`core/invariant_monitors.py` registers read-only monitors, run by
+`python manage.py check_invariants` (deduplicated `OperationalAlert`s, `--json`,
+`--no-alerts`): `completed_receipts_match_job`, `receipt_ranges_well_formed`,
+`one_job_per_receipt`, `finalizing_receipts_not_stuck`, `successful_jobs_have_files`,
+`no_purge_before_recovery_deadline`, `trashed_files_have_recovery_deadline` and
+`staging_orphans`. Each is tested against a seeded violation and a clean database.
+They are not yet scheduled in production; that is a deployment step, not done here.
+
+### Findings
+
+Every bug, counterexample and accepted assumption found in this run.
+
+| ID | What | Severity | Found by | Status |
+|---|---|---|---|---|
+| **F-2** | Two concurrent finalize calls that both saw a checksum mismatch each reset the receipt. The second reset landed after the client had started a new round, wiping fresh progress and a live reservation, so two requests could write the same bytes at once (`INV-CHK-003`). Never accepted wrong bytes: the digest still rejects them. | Medium: lost progress and a broken concurrency rule under a rare race; no data corruption reached a job | L2, TLC on `Chunks.tla` (19-state counterexample), then reproduced against the real code by `tests/files/test_eval_chunk_regressions.py` (fails before the fix) | **Fixed** in `94c26ca`; `ChunksF2.cfg` keeps the old design as a regression model |
+| **F-1** | The reservation lease (default 120 s) must outlive the chunk write. If a writer stalls past its lease, a second request can reserve and record the same bytes, and the stale writer can then overwrite them. | Low (accepted): finalize's sha256 rejects the result and the client resends; at most one job; the right job linked (`ChunksF1Safe.cfg`, proven for the model) | L2, TLC (`ChunksF1.cfg`, 8 states); pinned in the real code by `test_a_stale_writer_is_caught_by_the_finalize_digest` | Accepted design assumption, written into `INV-CHK-003`'s note |
+| **F-3** | A crash after the staged copy is written but before its job row commits leaves a staged file nothing references. The retry stages a new copy and succeeds. | Low: disk space only | L5, crashpoint `staging_written_before_job` | Detected by the `staging_orphans` monitor; automatic cleanup is in `BACKLOG.md` |
+| **D-1** | Three non-standard `Retry-After` values parse differently in the SDK and the browser: `0x10` (browser 16, SDK none), `1_000` (SDK 300, browser none), `٣` (Arabic-Indic 3: SDK 3, browser none). | None in practice: none is a valid RFC 9110 delay and TeleStore's server sends plain integers | L4, the INV-ADP-002 differential fixture | Accepted; pinned in `adaptiveDifferential.test.ts`, so any new difference fails |
+| **S-1** | Un-sharing a file does not bump `share_version`. If the owner later shares again with the **same absolute `expires_at`**, a link issued before the revocation works again (`INV-SHR-001`). | Medium (security): a revoked link comes back to life; needs the owner to re-share with the identical expiry and the holder to still have the old link | L4/L3 adversarial seed-rule test `tests/evaluation/test_seed_rules.py` (kept as a strict `xfail`, so it fails loudly once fixed) | **Not fixed** (sharing is outside Stage 1; product change left to the owner). Backlogged in `BACKLOG.md` |
+| L-1, L-2 | Liveness needs two stated conditions: a write eventually succeeds (disk eventually has room), and a lease outlives write and commit. Without them TLC shows uploads that never finish. A client that keeps resending overlapping chunks can also starve its own upload. | Not bugs: the conditions progress depends on | L2, TLC on `ChunksLiveness.cfg` | Written into the liveness model and `INV-CHK-008` |
+| M-1 | The first model compared row snapshots instead of a version counter and found an ABA counterexample the real code cannot have (`range_version` only increases). | Modelling error | L2 | Model corrected; kept in `specs/README.md` as a lesson |
+
+**Defects in the evaluation tooling itself**, found while reviewing and running it
+for this log (none affects product code; all fixed on this branch):
+
+| What | Effect | Fix |
+|---|---|---|
+| `sdk/python/tests/conftest.py` made the name `tests` resolve to the SDK test package in a full `pytest` run | 7 root test files failed to collect; CI's `python` job would have been red. Single-file runs passed, which hid it | `51e54e6` |
+| The ledger checker only warned when no model config checks a property, and counted counterexample configs and other specs' configs | contradicted PHILOSOPHY.md section 3; CI does not run `--strict` | `3c263be` |
+| The ledger report gave each test file a single layer | the chunk state machine counted as L5 only; Tier A L4 coverage showed 13% instead of 53% | `67920f4` |
+| CI's TLC job listed the Chunks configs by name | Stage 2's new spec would not have been model-checked on push | `607c6dd` |
+| Fixed time limits on the fast-check properties; 60-minute nightly property job | the nightly deep run would fail on time, not on a property | `e480960`, `0fa3f4f` |
+| Stryker's initial test run timed out under load | no frontend mutation score | `4b8d291`, `5279e7b` |
+| `test_register_records_names` left a fake crashpoint in the global registry | the "every crashpoint is exercised" check failed in a full run (order-dependent) | `4168578` |
+| `specs/README.md` said TLC ran on an 8-core laptop | wrong environment in the record (it is 2 cores, 4 threads) | `7fb9a66` |
+
+### Honest limits of this run
+
+- **TLC proves the design for small models only**: a 2-byte file, 2 chunk
+  requests, 2 finalize calls, 1 crash, under the stated assumptions (leases outlive
+  writes, a write eventually succeeds). A Size 3 run before the F-2 fix stopped at
+  the F-2 counterexample; the fixed design has not been checked at Size 3.
+- **The model stops at job creation.** Telegram delivery, the sequential receipt
+  mode, receipt expiry and the client schedulers are not modelled; tests cover them.
+- **The Hypothesis state machine respects the lease assumption** (no lease expires
+  mid-write), so it cannot find F-1-style races by itself; F-1 is pinned by a
+  dedicated test instead. It runs on SQLite, where writes are serialized; true
+  concurrent writers are only exercised by the PostgreSQL-only tests (4 tests,
+  skipped locally, run in CI).
+- **Crash tests simulate a crash by raising at a crashpoint** in one process, then
+  "restarting" by continuing with fresh requests. They do not kill a real process
+  mid-`fsync`, and do not cover torn writes inside one `write` call.
+- **No Python mutation score from mutmut yet** (see L7). The SDK controller number
+  comes from an ad-hoc mutator, and `files/parallel_chunks.py`, the Tier A module,
+  has no mutation score at all until the nightly job runs.
+- **Ledger layer percentages count tagged tests only.** The roughly 600 older
+  example tests are not tagged with rule IDs, so L3 coverage is understated. Seed
+  rules outside uploads (access, sharing, deletion, compatibility) have one
+  tagged test each and planned models and monitors (`BACKLOG.md`).
+- **Monitors are tested, not deployed.** No production data has been checked yet,
+  so there are no "observed" results and no escapes to report.
+- **Timings are from a 2-core laptop shared with other work** and vary by run.
+
+### Final verification at `4168578` (2026-12-20)
+
+`tools/run_tlc.py --skip-nightly` (the CI set): all 4 configs as expected
+(`Chunks.cfg` and `ChunksLiveness.cfg` pass with the same state counts as above;
+`ChunksF1.cfg` and `ChunksF2.cfg` show the expected violation with traces of 8 and
+19 states). Ledger check OK; `manage.py check` and `makemigrations --check` clean;
+the full suites as in the table above. Still pending for the first nightly run:
+mutmut on `files/parallel_chunks.py` and `adaptive.py`, and the chunk state
+machine at the `nightly` Hypothesis profile.

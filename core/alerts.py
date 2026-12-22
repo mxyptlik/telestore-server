@@ -25,7 +25,7 @@ def record_operational_alert(code, *, severity='warning', dedupe_key=None, detai
     key = dedupe_key or code
     # Persist identifiers only. Provider exception text may contain signed URLs or bot tokens.
     detail = {key: value for key, value in (detail or {}).items()
-              if key in {'job', 'upload_job_id'} and type(value) is int}
+              if key in {'job', 'upload_job_id', 'count'} and type(value) is int}
     try:
         with transaction.atomic():
             alert, created = OperationalAlert.objects.get_or_create(
