@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "_comment": "L7 mutation testing of the adaptive upload controller. Run: npx stryker run. Bar: 70% (break).",
+  "packageManager": "npm",
+  "testRunner": "vitest",
+  "vitest": { "configFile": "vitest.stryker.config.js" },
+  "mutate": ["src/lib/adaptiveUpload.ts"],
+  "coverageAnalysis": "perTest",
+  "reporters": ["clear-text", "progress", "html", "json"],
+  "htmlReporter": { "fileName": "reports/mutation/adaptiveUpload.html" },
+  "jsonReporter": { "fileName": "reports/mutation/adaptiveUpload.json" },
+  "thresholds": { "high": 85, "low": 70, "break": 70 },
+  "tempDirName": ".stryker-tmp",
+  "concurrency": 4
+}

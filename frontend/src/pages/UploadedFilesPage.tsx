@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Folder, FolderPlus, Upload, Search, Grid2X2, List, Star, MoreVertical, Trash2, RefreshCw, ChevronRight, X, SlidersHorizontal } from 'lucide-react';
+import { Folder, FolderPlus, FolderUp, Upload, Search, Grid2X2, List, Star, MoreVertical, Trash2, RefreshCw, ChevronRight, X, SlidersHorizontal } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
 import FileInspector, { FileTypeIcon } from '../components/FileInspector';
 import { apiRequest } from '../lib/api';
@@ -8,7 +8,8 @@ import { useToast } from '../lib/auth';
 import { formatBytes, formatDate } from '../lib/format';
 import { createFolder, deleteFolder, fetchLibrary, updateFile, updateFolder } from '../api/library';
 import type { LibraryFile, LibraryFolder, LibraryResponse } from '../api/library';
-import { queueFiles, useTransfers } from '../store/transferStore';
+import { queueFiles, queueFolder, useTransfers } from '../store/transferStore';
+import { entriesFromDrop } from '../lib/folderUpload';
 import '../storage.css';
 
 const viewNames: Record<string, string> = { all: 'My files', recent: 'Recent', shared: 'Shared links', starred: 'Starred' };
@@ -85,6 +86,14 @@ export default function UploadedFilesPage() {
     finally { if (id === generation.current) setLoadingMore(false); }
   }
   function upload(files: FileList | null) { if (files?.length) queueFiles(files, folder || null); }
+  async function drop(transfer: DataTransfer) {
+    const files = transfer.files;
+    try {
+      const entries = await entriesFromDrop(transfer);
+      if (entries) await queueFolder(entries, folder || null);
+      else upload(files);
+    } catch (error) { addToast(error instanceof Error ? error.message : 'Unable to upload this folder.', 'error'); }
+  }
   async function trash(file: LibraryFile) {
     await apiRequest(`/files/delete/${encodeURIComponent(file.file_id)}/session/`, { method: 'DELETE' });
     setPage(current => ({ ...current, files: current.files.filter(item => item.file_id !== file.file_id) }));
@@ -125,9 +134,9 @@ export default function UploadedFilesPage() {
   const heading = page.current_folder?.name || viewNames[view];
   const emptySearch = Boolean(query || kind || view !== 'all');
   return <DashboardLayout>
-    <section className={`storage-library${dragging ? ' storage-dragging' : ''}`} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={event => { event.preventDefault(); setDragging(false); upload(event.dataTransfer.files); }}>
+    <section className={`storage-library${dragging ? ' storage-dragging' : ''}`} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={event => { event.preventDefault(); setDragging(false); void drop(event.dataTransfer); }}>
       <header className="storage-page-heading"><div><nav className="storage-breadcrumbs" aria-label="Folders"><button onClick={() => openFolder()}>My files</button>{page.breadcrumbs.map(item => <span key={item.id}><ChevronRight size={12} /><button onClick={() => openFolder(item.id)}>{item.name}</button></span>)}</nav><h1>{heading}</h1></div>
-        <div className="storage-heading-actions"><button className="btn-ghost" onClick={() => openFolderEditor(null)}><FolderPlus size={16} />New folder</button><button className="btn-primary" onClick={() => fileInput.current?.click()}><Upload size={16} />Upload files</button></div>
+        <div className="storage-heading-actions"><button className="btn-ghost" onClick={() => openFolderEditor(null)}><FolderPlus size={16} />New folder</button><button className="btn-ghost" onClick={() => window.dispatchEvent(new CustomEvent('telestore:upload-folder'))}><FolderUp size={16} />Upload folder</button><button className="btn-primary" onClick={() => fileInput.current?.click()}><Upload size={16} />Upload files</button></div>
       </header>
       <input ref={fileInput} type="file" multiple hidden aria-label="Choose files to upload" onChange={event => { upload(event.target.files); event.target.value = ''; }} />
       <div className="storage-tabs" aria-label="File views">{Object.entries(viewNames).map(([value, name]) => <button key={value} className={view === value && !folder ? 'active' : ''} aria-pressed={view === value && !folder} onClick={() => { setSearch(previous => { const next = new URLSearchParams(previous); next.set('view', value); next.delete('folder'); return next; }); }}>{name}</button>)}</div>
@@ -146,7 +155,7 @@ export default function UploadedFilesPage() {
             <button className="storage-file-name" title={file.display_name || file.original_filename} onClick={() => setSelected(file)}>{file.display_name || file.original_filename}</button><span className="storage-file-size">{formatBytes(file.size_bytes)}</span><span className="storage-file-date">{formatDate(file.created_at)}</span><span className="storage-file-access">{file.is_public ? file.public_expires_at && Date.parse(file.public_expires_at) <= Date.now() ? 'Link expired' : 'Link shared' : 'Private'}</span><button className="storage-file-more storage-icon-button" aria-label={`Details and actions for ${file.display_name || file.original_filename}`} onClick={() => setSelected(file)}><MoreVertical size={18} /></button>
           </article>)}
         </div>}
-        {!page.files.length && (!page.folders.length || emptySearch) && !error && <div className="storage-empty"><Folder size={56} strokeWidth={1.2} /><h2>{emptySearch ? 'No matching files' : folder ? 'This folder is empty' : 'A little space for everything'}</h2><p>{emptySearch ? 'Try another search or filter.' : 'Drop your files here, or upload from your device.'}</p>{emptySearch ? <button className="btn-ghost" onClick={() => setSearch(folder ? { folder } : {})}>Clear filters</button> : <button className="btn-primary" onClick={() => fileInput.current?.click()}><Upload size={16} />Upload files</button>}</div>}
+        {!page.files.length && (!page.folders.length || emptySearch) && !error && <div className="storage-empty"><Folder size={56} strokeWidth={1.2} /><h2>{emptySearch ? 'No matching files' : folder ? 'This folder is empty' : 'A little space for everything'}</h2><p>{emptySearch ? 'Try another search or filter.' : 'Drop your files here, or upload from your device.'}</p>{emptySearch ? <button className="btn-ghost" onClick={() => setSearch(folder ? { folder } : {})}>Clear filters</button> : <span className="storage-empty-actions"><button className="btn-primary" onClick={() => fileInput.current?.click()}><Upload size={16} />Upload files</button><button className="btn-ghost" onClick={() => window.dispatchEvent(new CustomEvent('telestore:upload-folder'))}><FolderUp size={16} />Upload folder</button></span>}</div>}
         {page.folders_next_cursor && <button className="btn-ghost storage-load-more" disabled={loadingMore} onClick={() => void loadMore('folders')}>Load more folders</button>}
         {page.has_more && page.next_cursor && <button className="btn-ghost storage-load-more" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Loading…' : 'Load more files'}</button>}
       </>}

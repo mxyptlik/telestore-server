@@ -1,0 +1,4 @@
+# Development and evaluation tools (docs/evaluation/HOW-TO.md). Not needed at runtime.
+# Install with: python -m pip install -r requirements.txt -r requirements-dev.txt
+hypothesis==6.177.1   # L4 property and state-machine tests
+PyYAML==6.0.3         # tools/check_invariant_ledger.py

@@ -13,6 +13,9 @@ export type OpsSeries = OpsMeta & { metric: string; buckets: { date: string; val
 export type OpsFailedJob = { id: number; filename: string; size_bytes: number; phase: string; state_version: number; reason_code: string; retry_available: boolean; retry_blocker: string | null; updated_at: string };
 export type OpsFailedUploads = OpsMeta & { results: OpsFailedJob[] };
 export type OpsCommand = { id: string; job_id: number; expected_version: number; reason: string; status: string; expires_at: string; result: { dispatch?: string } };
+export type OpsParkedPart = { id: number; upload_id: string; filename: string; part_number: number; part_count: number; size_bytes: number; attempts: number; reason_code: string; state_version: number; retry_available: boolean; retry_blocker: string | null; updated_at: string };
+export type OpsParkedParts = OpsMeta & { results: OpsParkedPart[] };
+export type OpsPartCommand = Omit<OpsCommand, 'job_id'> & { job_id: null; part_id: number; part_number: number };
 
 export const operations = {
   overview: (days: number, signal?: AbortSignal) => apiRequest<OpsOverview>(`/api/v1/ops/analytics/overview/?days=${days}`, { signal }),
@@ -25,6 +28,13 @@ export const operations = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ job_id: job.id, state_version: job.state_version, reason })
   }),
   retryExecute: (previewId: string, idempotencyKey: string) => apiRequest<{ command: OpsCommand }>('/api/v1/ops/commands/retry/execute/', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_id: previewId, idempotency_key: idempotencyKey })
+  }),
+  parkedParts: (signal?: AbortSignal) => apiRequest<OpsParkedParts>('/api/v1/ops/uploads/parked-parts/', { signal }),
+  partRetryPreview: (part: OpsParkedPart, reason: string) => apiRequest<{ command: OpsPartCommand; effect: string }>('/api/v1/ops/commands/retry-part/preview/', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ part_id: part.id, state_version: part.state_version, reason })
+  }),
+  partRetryExecute: (previewId: string, idempotencyKey: string) => apiRequest<{ command: OpsPartCommand }>('/api/v1/ops/commands/retry-part/execute/', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_id: previewId, idempotency_key: idempotencyKey })
   })
 };

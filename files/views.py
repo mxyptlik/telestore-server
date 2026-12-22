@@ -17,7 +17,7 @@ from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
 from django.db.models.functions import Coalesce
 from django.conf import settings
 from django.core import signing
@@ -53,6 +53,18 @@ from django.db import transaction, IntegrityError
 from telethon.sync import TelegramClient
 from django.http import JsonResponse, HttpResponse, HttpResponseNotFound, HttpResponseServerError
 from .downloads import UnsatisfiableRange, parse_byte_range
+from . import parallel_chunks
+from . import dedup as upload_dedup
+from .upload_slots import chunk_slots
+from core.crashpoints import crashpoint, register as register_crashpoints
+
+# Fault-injection points (Evaluation Philosophy L5); no-ops unless a test arms them.
+register_crashpoints(
+    'staging_written_before_job',
+    'sequential_chunk_appended_before_commit',
+    'chunk_reserved_before_write', 'chunk_written_before_commit', 'chunk_committed_before_response',
+    'finalize_marked_before_staging', 'finalize_staged_before_link', 'finalize_linked_before_cleanup',
+)
 
 
 logger = logging.getLogger(__name__)
@@ -116,7 +128,11 @@ def uses_user_client(stored_file: StoredFile) -> bool:
 
 def build_storage_stream_response(stored_file, byte_range, as_attachment, bot_timeout):
     """Build a bounded streaming response for either Telegram transport."""
-    if uses_user_client(stored_file):
+    if getattr(stored_file, 'part_count', 1) > 1:
+        # Stage 2: several messages; one-part files keep the path below unchanged.
+        from files.parts.reads import stream_range
+        stream = stream_range(stored_file, byte_range.start, byte_range.end)
+    elif uses_user_client(stored_file):
         stream_kwargs = {}
         if byte_range.partial:
             stream_kwargs = {'offset': byte_range.start, 'length': byte_range.length}
@@ -475,6 +491,7 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
         raise StagingError(f'Unsupported configured staging backend {backend_name!r}')
     try:
         staged = backend.write(uploaded_file.chunks(chunk_size=DEFAULT_CHUNK_SIZE))
+        crashpoint('staging_written_before_job')
     except StagingCapacityError as exc:
         if idempotency_key:
             existing = UploadJob.objects.filter(user=user, idempotency_key=idempotency_key).first()
@@ -543,6 +560,7 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
             upload_job.verification_evidence = {'server_sha256': staged.sha256, 'size_bytes': staged.size_bytes}
             upload_job.save(update_fields=['staged_object', 'storage_receipt', 'verification_evidence', 'updated_at'])
             _attempt, outbox = create_attempt_and_outbox(upload_job.id)
+        backend.settle(staged)
     except IntegrityError:
         # A concurrent completion of the same resumable receipt won the unique
         # key. Discard our duplicate staging object and return its job.
@@ -996,6 +1014,9 @@ def _resumable_channel_for_user(user):
 
 
 def _resumable_payload(upload):
+    if upload.chunk_mode == ResumableUpload.MODE_SPLIT:
+        from files.parts.views import payload as split_payload
+        return split_payload(upload)
     payload = {
         'upload_id': str(upload.pk),
         'status': upload.status,
@@ -1005,10 +1026,47 @@ def _resumable_payload(upload):
         'expires_at': upload.expires_at.isoformat(),
         'task_id': upload.upload_job.task_id if upload.upload_job_id else None,
         'job_id': upload.upload_job_id,
+        # Additive capability fields; older clients ignore unknown keys.
+        'supports_parallel_chunks': bool(settings.UPLOAD_RESUMABLE_PARALLEL_ENABLED),
+        'max_parallel_chunks': settings.UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS,
+        'chunk_mode': upload.chunk_mode,
     }
+    if upload.chunk_mode == ResumableUpload.MODE_PARALLEL:
+        ranges = ([[0, upload.expected_size_bytes]] if upload.upload_job_id
+                  else parallel_chunks.normalize_ranges(upload.received_ranges))
+        payload['received_ranges'] = ranges[:RECEIVED_RANGES_REPORT_LIMIT]
+        payload['received_ranges_truncated'] = len(ranges) > RECEIVED_RANGES_REPORT_LIMIT
+        payload['received_bytes'] = parallel_chunks.total_bytes(ranges)
+    else:
+        payload['received_bytes'] = upload.received_size_bytes
     if upload.expected_sha256:
         payload['sha256'] = upload.expected_sha256
     return payload
+
+
+RECEIVED_RANGES_REPORT_LIMIT = 2048
+
+
+def _resumable_summary(upload):
+    """Owner-facing description of one unfinished receipt for resume prompts."""
+    received = (parallel_chunks.total_bytes(upload.received_ranges)
+                if upload.chunk_mode in (ResumableUpload.MODE_PARALLEL, ResumableUpload.MODE_SPLIT)
+                else upload.received_size_bytes)
+    return {
+        'upload_id': str(upload.pk), 'filename': upload.original_filename,
+        'size_bytes': upload.expected_size_bytes, 'received_bytes': received,
+        'chunk_mode': upload.chunk_mode, 'expires_at': upload.expires_at.isoformat(),
+        'created_at': upload.created_at.isoformat(),
+    }
+
+
+def _list_unfinished_resumable_uploads(user, api_key=None):
+    receipts = _resumable_receipts(user, api_key).filter(
+        status=ResumableUpload.STATUS_RECEIVING, upload_job__isnull=True, expires_at__gt=timezone.now(),
+    ).order_by('-created_at')[:settings.UPLOAD_USER_PENDING_LIMIT]
+    response = JsonResponse({'status': 'success', 'receipts': [_resumable_summary(item) for item in receipts]})
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 def _resumable_receipts(user, api_key=None):
@@ -1066,19 +1124,60 @@ def _recover_accepted_resumable_job(upload):
 
 
 @login_required
-@require_http_methods(['POST'])
+@never_cache
+@require_http_methods(['GET', 'POST'])
 def create_resumable_upload(request):
+    if request.method == 'GET':
+        return _list_unfinished_resumable_uploads(request.user)
     return _create_resumable_upload(request, request.user)
 
 
 @csrf_exempt
 @never_cache
-@require_http_methods(['POST'])
+@require_http_methods(['GET', 'POST'])
 def api_create_resumable_upload(request):
     api_key = get_api_key_from_request(request)
     if api_key is None:
         return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+    if request.method == 'GET':
+        return _list_unfinished_resumable_uploads(api_key.user, api_key)
     return _create_resumable_upload(request, api_key.user, api_key)
+
+
+def _dedup_check(request, user, api_key=None):
+    if not upload_dedup.enabled():
+        return JsonResponse({'error': 'Duplicate checks are turned off.', 'code': 'dedup_check_disabled', 'status': 'error'}, status=404)
+    try:
+        payload = json.loads(request.body or b'null')
+        digest, size = upload_dedup.parse(payload)
+    except (ValueError, UnicodeDecodeError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else 'Invalid JSON payload'
+        return JsonResponse({'error': message, 'status': 'error'}, status=400)
+    existing = upload_dedup.find_existing(user, digest, size, api_key)
+    if existing is None:
+        return JsonResponse({'exists': False})
+    return JsonResponse({'exists': True, 'file_id': existing.file_id,
+                         'filename': existing.display_name or existing.original_filename,
+                         'size_bytes': existing.size_bytes})
+
+
+@login_required
+@never_cache
+@require_http_methods(['POST'])
+def upload_dedup_check(request):
+    """Session check: does this account already store these exact bytes?"""
+    return _dedup_check(request, request.user)
+
+
+@csrf_exempt
+@never_cache
+@require_http_methods(['POST'])
+def api_upload_dedup_check(request):
+    """API-key check, limited to files uploaded with the same key."""
+    api_key = get_api_key_from_request(request)
+    if api_key is None:
+        return JsonResponse({'error': 'Invalid or missing API key.', 'status': 'error'}, status=401)
+    return _dedup_check(request, api_key.user, api_key)
 
 
 def _create_resumable_upload(request, user, api_key=None):
@@ -1124,6 +1223,11 @@ def _create_resumable_upload(request, user, api_key=None):
                     if (existing.api_key_id != api_key.pk or existing.original_filename != filename
                             or existing.expected_size_bytes != expected_size or existing.expected_sha256 != expected_sha256):
                         return _resumable_conflict()
+                    if existing.chunk_mode == ResumableUpload.MODE_SPLIT:
+                        if existing.status == ResumableUpload.STATUS_EXPIRED or (
+                                existing.status == ResumableUpload.STATUS_RECEIVING and existing.expires_at <= accepted_at):
+                            return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+                        return JsonResponse(_resumable_payload(existing), status=200)
                     _recover_accepted_resumable_job(existing)
                     if not existing.upload_job_id and (existing.expires_at <= accepted_at or existing.status in (
                             ResumableUpload.STATUS_EXPIRED, ResumableUpload.STATUS_COMPLETED)):
@@ -1141,27 +1245,43 @@ def _create_resumable_upload(request, user, api_key=None):
                     )
                     return JsonResponse(_resumable_payload(upload), status=200)
 
-            rejection = upload_size_rejection(expected_size)
+            from files.parts import views as split_views
+            from files.quota import quota_rejection
+            split = split_views.split_requested(payload, user, expected_size)
+            rejection = (split_views.size_rejection(user, expected_size) if split
+                         else upload_size_rejection(expected_size)) or quota_rejection(user, expected_size)
             if rejection is not None:
                 return rejection
             try:
                 channel = _resumable_channel_for_user(user)
             except PermissionError as exc:
                 return JsonResponse({'error': str(exc), 'status': 'error'}, status=403)
-            active = ResumableUpload.objects.filter(
+            active_receipts = ResumableUpload.objects.filter(
                 user=user, upload_job__isnull=True, expires_at__gt=accepted_at,
                 status__in=[ResumableUpload.STATUS_RECEIVING, ResumableUpload.STATUS_FINALIZING],
-            ).aggregate(receipts=Count('pk'), size=Sum('expected_size_bytes', default=0))
+            )
+            active = active_receipts.exclude(chunk_mode=ResumableUpload.MODE_SPLIT).aggregate(
+                receipts=Count('pk'), size=Sum('expected_size_bytes', default=0))
+            # A split receipt holds at most its window of parts in staging.
+            window_bytes = settings.UPLOAD_PART_WINDOW * settings.UPLOAD_PART_SIZE_BYTES
+            split_receipts = active_receipts.filter(chunk_mode=ResumableUpload.MODE_SPLIT).count()
+            active['receipts'] += split_receipts
+            active['size'] += split_receipts * window_bytes
             if (active['receipts'] >= settings.UPLOAD_USER_PENDING_LIMIT
-                    or active['size'] + expected_size > settings.UPLOAD_USER_ACTIVE_BYTES):
+                    or active['size'] + (min(expected_size, window_bytes) if split else expected_size)
+                    > settings.UPLOAD_USER_ACTIVE_BYTES):
                 return JsonResponse({'error': 'Your unfinished uploads have reached the receipt limit.'}, status=429)
 
             receipt_dir = settings.UPLOAD_RESUMABLE_DIR
             os.makedirs(receipt_dir, exist_ok=True)
             ensure_disk_capacity(receipt_dir, 0)
-            receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.part')
-            with open(receipt_path, 'xb'):
-                pass
+            if split:
+                receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.parts')
+                os.mkdir(receipt_path)
+            else:
+                receipt_path = os.path.join(receipt_dir, f'{uuid.uuid4().hex}.part')
+                with open(receipt_path, 'xb'):
+                    pass
             upload = ResumableUpload.objects.create(
                 user=user,
                 api_key=api_key,
@@ -1173,13 +1293,23 @@ def _create_resumable_upload(request, user, api_key=None):
                 expected_size_bytes=expected_size,
                 receipt_path=receipt_path,
                 expires_at=expires_at,
+                chunk_mode=(ResumableUpload.MODE_SPLIT if split else ResumableUpload.MODE_PARALLEL
+                            if payload.get('parallel') is True and settings.UPLOAD_RESUMABLE_PARALLEL_ENABLED
+                            else ResumableUpload.MODE_SEQUENTIAL),
+                part_size=split_views.config.part_size() if split else None,
+                part_window=split_views.config.part_window() if split else None,
             )
+            if split:
+                from files.parts.pipeline import create_parts
+                create_parts(upload)
     except UploadIdempotencyConflict:
         return _resumable_conflict()
     except StagingCapacityError:
         return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
     except OSError as exc:
-        if receipt_path:
+        if receipt_path and os.path.isdir(receipt_path):
+            shutil.rmtree(receipt_path, ignore_errors=True)
+        elif receipt_path:
             remove_resumable_receipt_bytes(receipt_path)
         try:
             raise_if_disk_full(exc)
@@ -1187,21 +1317,23 @@ def _create_resumable_upload(request, user, api_key=None):
             return UploadAdmissionRejected(UPLOAD_STORAGE_FULL_MESSAGE, 507).response()
         raise
     except Exception:
-        if receipt_path and os.path.exists(receipt_path):
+        if receipt_path and os.path.isdir(receipt_path):
+            shutil.rmtree(receipt_path, ignore_errors=True)
+        elif receipt_path and os.path.exists(receipt_path):
             os.unlink(receipt_path)
         raise
     return JsonResponse(_resumable_payload(upload), status=201)
 
 
 @login_required
-@require_http_methods(['HEAD', 'PATCH'])
+@require_http_methods(['HEAD', 'PATCH', 'GET', 'DELETE'])
 def resumable_upload_chunk(request, upload_id):
     return _resumable_upload_chunk(request, upload_id, request.user)
 
 
 @csrf_exempt
 @never_cache
-@require_http_methods(['HEAD', 'PATCH'])
+@require_http_methods(['HEAD', 'PATCH', 'GET', 'DELETE'])
 def api_resumable_upload_chunk(request, upload_id):
     api_key = get_api_key_from_request(request)
     if api_key is None:
@@ -1215,8 +1347,12 @@ def _resumable_upload_chunk(request, upload_id, user, api_key=None):
         upload = receipts.select_related('upload_job').get(pk=upload_id)
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    if upload.chunk_mode == ResumableUpload.MODE_SPLIT:
+        from files.parts.views import receipt_request
+        return receipt_request(request, receipts, upload, api_key)
     try:
-        if api_key is not None or request.method == 'HEAD' or upload.status != ResumableUpload.STATUS_RECEIVING:
+        if (api_key is not None or request.method in ('HEAD', 'GET')
+                or upload.status != ResumableUpload.STATUS_RECEIVING):
             _recover_accepted_resumable_job(upload)
     except UploadIdempotencyConflict:
         return _resumable_conflict()
@@ -1245,10 +1381,20 @@ def _resumable_upload_chunk(request, upload_id, user, api_key=None):
         response['Upload-Task-Id'] = upload.upload_job.task_id if upload.upload_job_id else ''
         response['Upload-Job-Id'] = str(upload.upload_job_id) if upload.upload_job_id else ''
         response['Upload-Chunk-Max-Bytes'] = str(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES)
+        response['Upload-Chunk-Mode'] = upload.chunk_mode
+        response['Upload-Max-Parallel-Chunks'] = str(settings.UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS)
+        response['Upload-Received-Bytes'] = str(_resumable_payload(upload)['received_bytes'])
         if upload.expected_sha256:
             response['Upload-SHA256'] = upload.expected_sha256
         response['Cache-Control'] = 'private, no-store'
         return response
+    if request.method == 'GET':
+        response = JsonResponse(_resumable_payload(upload))
+        response['Upload-Offset'] = str(upload.received_size_bytes)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+    if request.method == 'DELETE':
+        return _discard_resumable_upload(receipts, upload)
     if upload.upload_job_id or upload.status != ResumableUpload.STATUS_RECEIVING:
         if api_key is not None:
             response = JsonResponse(_resumable_payload(upload), status=409)
@@ -1261,9 +1407,28 @@ def _resumable_upload_chunk(request, upload_id, user, api_key=None):
         requested_offset = int(request.headers.get('Upload-Offset', ''))
     except ValueError:
         return JsonResponse({'error': 'Upload-Offset header is required', 'status': 'error'}, status=400)
+    # Released SDKs send one chunk at a time and may not expect a refusal here:
+    # sequential chunks count towards the user's total but are always admitted.
+    with chunk_slots.hold(upload.user_id, settings.UPLOAD_USER_MAX_PARALLEL_CHUNKS,
+                          refuse=upload.chunk_mode == ResumableUpload.MODE_PARALLEL) as admitted:
+        if not admitted:
+            return user_chunks_busy(upload)
+        return _receive_resumable_chunk(request, receipts, upload, api_key, requested_offset)
+
+
+def user_chunks_busy(upload):
+    """Refused before the body was read; the client waits and resends the chunk."""
+    return _chunk_error(upload, 'too_many_user_chunks',
+                        'You have several uploads sending at once; this chunk will be accepted shortly.',
+                        429, Retry_After='1')
+
+
+def _receive_resumable_chunk(request, receipts, upload, api_key, requested_offset):
     chunk = request.read(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES + 1)
     if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
         return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
+    if upload.chunk_mode == ResumableUpload.MODE_PARALLEL:
+        return _parallel_upload_chunk(receipts, upload, requested_offset, chunk)
     with transaction.atomic():
         try:
             upload = receipts.select_for_update().get(pk=upload.pk)
@@ -1306,11 +1471,121 @@ def _resumable_upload_chunk(request, upload_id, user, api_key=None):
             except StagingCapacityError:
                 return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
             raise
+        crashpoint('sequential_chunk_appended_before_commit')
         upload.received_size_bytes = actual_offset + len(chunk)
         upload.save(update_fields=['received_size_bytes', 'updated_at'])
     response = JsonResponse(_resumable_payload(upload))
     response['Upload-Offset'] = str(upload.received_size_bytes)
     return response
+
+
+def _chunk_error(upload, code, message, status, **headers):
+    body = {'error': message, 'code': code, 'status': 'error'}
+    if upload is not None:
+        body = {**_resumable_payload(upload), **body}
+    response = JsonResponse(body, status=status)
+    if upload is not None:
+        response['Upload-Offset'] = str(upload.received_size_bytes)
+    for name, value in headers.items():
+        response[name.replace('_', '-')] = value
+    return response
+
+
+def _parallel_upload_chunk(receipts, upload, offset, chunk, *, write=None, respond=None):
+    """Accept one chunk at any offset; see files/parallel_chunks.py for the protocol.
+
+    Split receipts (files/parts/views.py) pass their own writer and payload.
+    """
+    write = write or (lambda current, start_at, data: parallel_chunks.write_at(current.receipt_path, start_at, data))
+    payload_of = respond or _resumable_payload
+    start, end = offset, offset + len(chunk)
+    if start < 0:
+        return _chunk_error(upload, 'invalid_range', 'Upload-Offset must not be negative.', 400)
+    if end > upload.expected_size_bytes:
+        return JsonResponse({'error': 'Chunk exceeds declared upload size', 'status': 'error'}, status=413)
+    try:
+        reservation = parallel_chunks.reserve(receipts, upload.pk, start, end,
+                                              max_parallel=settings.UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS)
+    except parallel_chunks.ChunkContention:
+        return _chunk_error(upload, 'receipt_busy', 'The upload is busy; retry this chunk.', 503, Retry_After='1')
+    current = reservation.upload
+    if reservation.outcome == 'missing':
+        return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+    if reservation.outcome == 'closed':
+        if current.upload_job_id or current.status != ResumableUpload.STATUS_RECEIVING:
+            return _chunk_error(current, 'not_receiving', 'This upload is no longer receiving chunks', 409)
+        return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+    if reservation.outcome == 'duplicate':
+        # A retried chunk whose bytes are already durable is acknowledged as-is.
+        response = JsonResponse({**payload_of(current), 'chunk': 'duplicate'})
+        response['Upload-Offset'] = str(current.received_size_bytes)
+        return response
+    if reservation.outcome == 'conflict':
+        return _chunk_error(current, 'range_conflict',
+                            'This chunk overlaps bytes already received with different boundaries.', 409)
+    if reservation.outcome == 'in_flight':
+        return _chunk_error(current, 'range_in_flight', 'Another request is writing these bytes; retry shortly.',
+                            409, Retry_After='1')
+    if reservation.outcome == 'busy':
+        return _chunk_error(current, 'too_many_parallel_chunks',
+                            'Too many chunks of this upload are in flight; retry shortly.', 429, Retry_After='1')
+    token = reservation.token
+    crashpoint('chunk_reserved_before_write')
+    try:
+        if not parallel_chunks.has_room(current.receipt_path, len(chunk)):
+            parallel_chunks.release(receipts, current.pk, token)
+            return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
+        write(current, start, chunk)
+    except FileNotFoundError:
+        parallel_chunks.release(receipts, current.pk, token)
+        return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+    except OSError as exc:
+        parallel_chunks.release(receipts, current.pk, token)
+        try:
+            raise_if_disk_full(exc)
+        except StagingCapacityError:
+            return JsonResponse({'error': 'Upload receipt storage is temporarily full.'}, status=507)
+        raise
+    except BaseException:
+        parallel_chunks.release(receipts, current.pk, token)
+        raise
+    crashpoint('chunk_written_before_commit')
+    try:
+        committed = parallel_chunks.commit(receipts, current.pk, token, start, end)
+    except parallel_chunks.ChunkContention:
+        parallel_chunks.release(receipts, current.pk, token)
+        return _chunk_error(current, 'receipt_busy', 'The upload is busy; retry this chunk.', 503, Retry_After='1')
+    if committed is None:
+        latest = receipts.filter(pk=current.pk).first()
+        if latest is None:
+            return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+        return _chunk_error(latest, 'receipt_changed',
+                            'The upload changed while this chunk was written; check received ranges.', 409)
+    crashpoint('chunk_committed_before_response')
+    response = JsonResponse(payload_of(committed))
+    response['Upload-Offset'] = str(committed.received_size_bytes)
+    return response
+
+
+def _discard_resumable_upload(receipts, upload):
+    """Let an owner abandon unfinished bytes; accepted uploads are never touched."""
+    with transaction.atomic():
+        try:
+            upload = receipts.select_for_update().get(pk=upload.pk)
+        except ResumableUpload.DoesNotExist:
+            return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
+        if upload.upload_job_id or upload.status in (ResumableUpload.STATUS_COMPLETED,
+                                                      ResumableUpload.STATUS_FINALIZING):
+            return _chunk_error(upload, 'not_receiving', 'This upload was already accepted and cannot be discarded.', 409)
+        upload.status = ResumableUpload.STATUS_EXPIRED
+        upload.expires_at = min(upload.expires_at, timezone.now())
+        upload.inflight_ranges = []
+        upload.range_version += 1
+        upload.save(update_fields=['status', 'expires_at', 'inflight_ranges', 'range_version', 'updated_at'])
+        receipt_path = upload.receipt_path
+    if receipt_path and remove_resumable_receipt_bytes(receipt_path):
+        receipts.filter(pk=upload.pk, receipt_path=receipt_path).update(receipt_path='')
+    return HttpResponse(status=204)
 
 
 @login_required
@@ -1329,7 +1604,7 @@ def api_complete_resumable_upload(request, upload_id):
     return _complete_resumable_upload(request, upload_id, api_key.user, api_key)
 
 
-def _reset_resumable_checksum_mismatch(receipts, upload_id):
+def _reset_resumable_checksum_mismatch(receipts, upload_id, finalizing_version=None):
     try:
         with transaction.atomic():
             upload = receipts.select_for_update().get(pk=upload_id)
@@ -1340,12 +1615,25 @@ def _reset_resumable_checksum_mismatch(receipts, upload_id):
                 return JsonResponse({'error': 'The accepted upload is no longer retained.', 'status': 'error'}, status=410)
             if upload.expires_at <= timezone.now() or upload.status == ResumableUpload.STATUS_EXPIRED:
                 return JsonResponse({'error': 'Upload receipt has expired', 'status': 'error'}, status=410)
+            if finalizing_version is not None and upload.range_version != finalizing_version:
+                # The receipt changed after this finalize marked it (another finalize
+                # already reset it and a new round may be recording bytes): report the
+                # mismatch without discarding the newer round.
+                response = JsonResponse({**_resumable_payload(upload), 'code': 'checksum_mismatch',
+                                         'error': 'Uploaded bytes did not match the expected SHA-256. Retry the original file.'},
+                                        status=409)
+                response['Upload-Offset'] = str(upload.received_size_bytes)
+                return response
             with open(upload.receipt_path, 'wb') as target:
                 target.flush()
                 os.fsync(target.fileno())
             upload.received_size_bytes = 0
             upload.status = ResumableUpload.STATUS_RECEIVING
-            upload.save(update_fields=['received_size_bytes', 'status', 'updated_at'])
+            upload.received_ranges = []
+            upload.inflight_ranges = []
+            upload.range_version += 1
+            upload.save(update_fields=['received_size_bytes', 'status', 'received_ranges', 'inflight_ranges',
+                                       'range_version', 'updated_at'])
     except ResumableUpload.DoesNotExist:
         return JsonResponse({'error': 'Upload receipt not found', 'status': 'error'}, status=404)
     except UploadIdempotencyConflict:
@@ -1362,8 +1650,31 @@ def _reset_resumable_checksum_mismatch(receipts, upload_id):
     return response
 
 
+def _finalize_digest(request):
+    """Optional client SHA-256 sent at completion (browser streams hash while sending)."""
+    if 'application/json' not in request.headers.get('content-type', ''):
+        return '', None
+    try:
+        payload = json.loads(request.body.decode('utf-8') or '{}')
+    except (TypeError, ValueError, UnicodeDecodeError):
+        return '', JsonResponse({'error': 'Invalid JSON payload', 'status': 'error'}, status=400)
+    digest = payload.get('sha256') if isinstance(payload, dict) else None
+    if digest in (None, ''):
+        return '', None
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+        return '', JsonResponse({'error': 'sha256 must be a 64-character hex digest.', 'status': 'error'}, status=400)
+    return digest.lower(), None
+
+
 def _complete_resumable_upload(request, upload_id, user, api_key=None):
     receipts = _resumable_receipts(user, api_key)
+    client_digest, invalid = _finalize_digest(request)
+    if invalid is not None:
+        return invalid
+    finalizing_version = None
+    if receipts.filter(pk=upload_id, chunk_mode=ResumableUpload.MODE_SPLIT).exists():
+        from files.parts.views import complete as complete_split
+        return complete_split(receipts, upload_id, client_digest)
     try:
         with transaction.atomic():
             upload = receipts.select_for_update().get(pk=upload_id)
@@ -1380,6 +1691,8 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
                     response['Upload-Offset'] = str(upload.received_size_bytes)
                     return response
             if upload.expires_at <= timezone.now() or upload.received_size_bytes != upload.expected_size_bytes:
+                if upload.chunk_mode == ResumableUpload.MODE_PARALLEL:
+                    return _chunk_error(upload, 'incomplete', 'Upload is incomplete or expired', 409)
                 return JsonResponse({'error': 'Upload is incomplete or expired', 'status': 'error'}, status=409)
             rejection = upload_size_rejection(upload.expected_size_bytes)
             if rejection is not None:
@@ -1388,10 +1701,23 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
                 actual_size = os.path.getsize(upload.receipt_path)
             except FileNotFoundError:
                 actual_size = 0
+            parallel = upload.chunk_mode == ResumableUpload.MODE_PARALLEL
+            if parallel and actual_size >= upload.expected_size_bytes and parallel_chunks.missing_ranges(
+                    upload.received_ranges, upload.expected_size_bytes):
+                response = JsonResponse({**_resumable_payload(upload), 'error': 'Upload is incomplete.'}, status=409)
+                response['Upload-Offset'] = str(upload.received_size_bytes)
+                return response
             if actual_size < upload.expected_size_bytes:
                 upload.received_size_bytes = actual_size
                 upload.status = ResumableUpload.STATUS_RECEIVING
-                upload.save(update_fields=['received_size_bytes', 'status', 'updated_at'])
+                update_fields = ['received_size_bytes', 'status', 'updated_at']
+                if parallel:
+                    # Only bytes still present on disk may stay recorded.
+                    upload.received_ranges = parallel_chunks.clip_ranges(upload.received_ranges, actual_size)
+                    upload.received_size_bytes = parallel_chunks.contiguous_prefix(upload.received_ranges)
+                    upload.range_version += 1
+                    update_fields += ['received_ranges', 'range_version']
+                upload.save(update_fields=update_fields)
                 response = JsonResponse({
                     **_resumable_payload(upload),
                     'error': 'Some staged bytes are missing. Resume from the saved upload position.',
@@ -1401,7 +1727,11 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
             if actual_size > upload.expected_size_bytes:
                 return JsonResponse({'error': 'Receipt bytes exceed the declared upload size.'}, status=409)
             upload.status = ResumableUpload.STATUS_FINALIZING
-            upload.save(update_fields=['status', 'updated_at'])
+            upload.inflight_ranges = []
+            upload.range_version += 1
+            upload.save(update_fields=['status', 'inflight_ranges', 'range_version', 'updated_at'])
+            finalizing_version = upload.range_version
+        crashpoint('finalize_marked_before_staging')
         receipt_path = upload.receipt_path
         try:
             handle = open(receipt_path, 'rb')
@@ -1419,8 +1749,12 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
             upload_job, task = create_upload_job(
                 uploaded_file=source, user=upload.user,
                 api_key=api_key, channel=upload.channel, mime_type=upload.mime_type,
-                idempotency_key=_resumable_job_key(upload), expected_sha256=upload.expected_sha256,
+                idempotency_key=_resumable_job_key(upload),
+                # API receipts fix their digest at creation; browser receipts may
+                # send the digest they computed while streaming at completion.
+                expected_sha256=upload.expected_sha256 or client_digest,
             )
+        crashpoint('finalize_staged_before_link')
         with transaction.atomic():
             upload = receipts.select_for_update().get(pk=upload_id)
             already_linked = bool(upload.upload_job_id)
@@ -1428,6 +1762,7 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
                 upload.upload_job = upload_job
                 upload.status = ResumableUpload.STATUS_COMPLETED
                 upload.save(update_fields=['upload_job', 'status', 'updated_at'])
+        crashpoint('finalize_linked_before_cleanup')
         if remove_resumable_receipt_bytes(receipt_path):
             ResumableUpload.objects.filter(pk=upload_id, receipt_path=receipt_path).update(receipt_path='')
         if already_linked:
@@ -1438,7 +1773,7 @@ def _complete_resumable_upload(request, upload_id, user, api_key=None):
     except UploadIdempotencyConflict:
         return _resumable_conflict()
     except UploadChecksumMismatch:
-        return _reset_resumable_checksum_mismatch(receipts, upload_id)
+        return _reset_resumable_checksum_mismatch(receipts, upload_id, finalizing_version)
     except UploadAdmissionRejected as exc:
         receipts.filter(
             pk=upload_id, upload_job__isnull=True, status=ResumableUpload.STATUS_FINALIZING,
@@ -1520,6 +1855,8 @@ def download_file(request, file_id):
 
     digest = stored_file.upload_jobs.filter(status=UploadJob.STATUS_SUCCESS,
         staged_object__actual_size_bytes=stored_file.size_bytes).values_list('staged_object__sha256', flat=True).first()
+    if not digest and getattr(stored_file, 'part_count', 1) > 1:
+        digest = stored_file.content_sha256
     etag = f'"sha256-{digest}"' if digest and re.fullmatch('[0-9a-f]{64}', digest) else None
     requested = request.headers.get('Range')
     if 'If-Range' in request.headers and request.headers['If-Range'] != etag:
@@ -1580,9 +1917,19 @@ def update_file_sharing(request, file_id):
     except (ValueError, OverflowError) as exc:
         return JsonResponse({"error": str(exc), "status": "error"}, status=400)
 
-    stored_file.is_public = is_public
-    stored_file.public_expires_at = public_expires_at
-    stored_file.save(update_fields=["is_public", "public_expires_at"])
+    with transaction.atomic():
+        try:
+            stored_file = StoredFile.objects.select_for_update().get(pk=stored_file.pk)
+        except StoredFile.DoesNotExist:
+            return JsonResponse({"error": "File not found", "status": "error"}, status=404)
+        if stored_file.is_public and (not is_public or stored_file.public_expires_at != public_expires_at):
+            # Links already handed out must stay dead, even if the owner later
+            # shares again with the same expiry (INV-SHR-001).
+            stored_file.share_version = F('share_version') + 1
+        stored_file.is_public = is_public
+        stored_file.public_expires_at = public_expires_at
+        stored_file.save(update_fields=["is_public", "public_expires_at", "share_version"])
+        stored_file.refresh_from_db(fields=["share_version"])
 
     return JsonResponse({
         "status": "success",

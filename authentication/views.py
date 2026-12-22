@@ -169,6 +169,21 @@ def csrf_cookie_view(request):
     return JsonResponse({'status': 'success'})
 
 
+def _advertised_upload_limit(user):
+    from files.parts import config as split_config
+    limit = upload_file_limit()
+    if split_config.split_enabled_for(user):
+        limit = max(limit, split_config.max_file_bytes(user))
+    return limit
+
+
+def _split_capability(user):
+    from files.parts import config as split_config
+    from files.quota import quota_bytes
+    return {'enabled': split_config.split_enabled_for(user), 'part_size': split_config.part_size(),
+            'part_window': split_config.part_window(), 'quota_bytes': quota_bytes() or None}
+
+
 @require_http_methods(["GET"])
 def session_status_view(request):
     """Return current authenticated session state for SPA clients."""
@@ -180,7 +195,9 @@ def session_status_view(request):
                 'full_name': request.user.full_name,
                 'is_superuser': request.user.is_superuser,
             },
-            'upload_max_file_bytes': upload_file_limit(),
+            'upload_max_file_bytes': _advertised_upload_limit(request.user),
+            'upload_split': _split_capability(request.user),
+            'upload_dedup_check': bool(getattr(settings, 'UPLOAD_DEDUP_CHECK_ENABLED', False)),
             'preferences': _preferences(request),
             })
     else:

@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from core.features import enabled
@@ -16,8 +17,30 @@ from core.telegram_utils import (
 )
 
 
+# A delete request that timed out may still be carried out by Telegram. After this
+# long it no longer can be, and looking at the message again gives the real answer.
+PURGE_SETTLE = timedelta(minutes=10)
+
+
 class RecoveryConflict(ValueError):
     pass
+
+
+def is_split(file):
+    """Files stored in several parts use files/parts/lifecycle.py (Stage 2)."""
+    return (file.part_count or 1) > 1
+
+
+def _split_conflicts():
+    from files.parts.lifecycle import PartLifecycleConflict
+    return PartLifecycleConflict
+
+
+def ensure_unshared(channel_id, message_id, file):
+    """INV-PRT-004: never delete a message another file, part or replica still uses."""
+    from files.parts.pipeline import message_references
+    if message_references(channel_id, message_id, excluding_file=file.pk):
+        raise RecoveryConflict('Another file still references this Telegram message; nothing was deleted.')
 
 
 def event(file, action, actor=None, run=None, **detail):
@@ -38,17 +61,28 @@ def exclusive(file_pk):
             operation_token='', operation_started_at=None)
 
 
+def withdraw_share(file):
+    """INV-SHR-001: make the file private and end every link issued so far.
+
+    The version is raised in the database: share requests do not take the
+    recovery lock, and writing "the version read earlier + 1" could move it
+    backwards and revive a revoked link (S-2). Refresh the field after saving.
+    """
+    file.is_public = False
+    file.public_expires_at = None
+    file.share_version = F('share_version') + 1
+
+
 def soft_delete(file_pk, actor=None):
     with exclusive(file_pk) as file, transaction.atomic():
         if file.deleted_at:
             return file
         file.deleted_at = timezone.now()
         file.recoverable_until = file.deleted_at + timedelta(days=settings.BACKUP_RECOVERY_DAYS)
-        file.is_public = False
-        file.public_expires_at = None
-        file.share_version += 1
+        withdraw_share(file)
         file.save(update_fields=['deleted_at', 'recoverable_until', 'is_public',
                                  'public_expires_at', 'share_version'])
+        file.refresh_from_db(fields=['share_version'])
         event(file, 'soft_deleted', actor, deadline=file.recoverable_until.isoformat())
         return file
 
@@ -74,6 +108,8 @@ def inspect_copy(channel, message_id):
 
 
 def verified(channel, message_id, file):
+    if is_split(file):
+        raise RecoveryConflict('This file is stored in parts; verify its parts instead.')
     is_primary = channel.pk == file.channel_id and message_id == file.message_id
     if not file.telegram_document_id and not is_primary:
         verified(file.channel, file.message_id, file)
@@ -174,7 +210,14 @@ def backup_file(file_pk, run):
                 continue
             seen.add(dest.channel_id)
             # Suppressed destinations remain intentional policy exceptions.
-            copy_to(file, dest.channel, run)
+            if is_split(file):
+                try:
+                    from files.parts.lifecycle import copy_parts_to
+                    copy_parts_to(file, dest.channel, run)
+                except _split_conflicts() as exc:
+                    raise RecoveryConflict(str(exc)) from exc
+            else:
+                copy_to(file, dest.channel, run)
             if len(seen) >= settings.BACKUP_REPLICA_TARGET:
                 break
         if len(seen) < settings.BACKUP_REPLICA_TARGET:
@@ -237,6 +280,23 @@ def restore(file_pk, actor, destination=None):
         if destination is not None and not can_restore_any:
             raise PermissionError('Only administrators may choose a destination.')
         changed_channel = destination is not None and destination.pk != file.channel_id
+        if is_split(file):
+            if changed_channel:
+                raise RecoveryConflict('Moving a file stored in parts to another channel is not supported yet.')
+            try:
+                from files.parts.lifecycle import restore_parts
+                restore_parts(file)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            with transaction.atomic():
+                file.deleted_at = None
+                file.recoverable_until = None
+                withdraw_share(file)
+                file.save()
+                file.refresh_from_db(fields=['share_version'])
+                event(file, 'restored', actor.pk)
+            return file
+        refuse_while_purge_undecided(file)
         # Only confirmed absence permits same-channel replacement. A timeout is not absence.
         primary_info = None if changed_channel else inspect_copy(file.channel, file.message_id)
         if not changed_channel and primary_info is not None:
@@ -261,12 +321,21 @@ def restore(file_pk, actor, destination=None):
         with transaction.atomic():
             file.deleted_at = None
             file.recoverable_until = None
-            file.is_public = False
-            file.public_expires_at = None
-            file.share_version += 1
+            withdraw_share(file)
             file.save()
+            file.refresh_from_db(fields=['share_version'])
             event(file, 'restored', actor.pk)
         return file
+
+
+def refuse_while_purge_undecided(file):
+    """INV-DEL-001 (D-2): a purge that stopped halfway may have a delete still on its
+    way; restoring now would let it destroy a live file. Files stored in parts are
+    marked purged before anything is deleted, so they never get here half-purged."""
+    if RecoveryEvent.objects.filter(file=file, action__in=('purge_started', 'purge_interrupted'),
+                                    created_at__gt=timezone.now() - PURGE_SETTLE).exists():
+        raise RecoveryConflict('A permanent delete of this file was interrupted moments ago and may still '
+                               'take effect. Try again in 10 minutes.')
 
 
 def remove_replica(file_pk, replica_pk, actor):
@@ -278,6 +347,15 @@ def remove_replica(file_pk, replica_pk, actor):
         replica = file.replicas.select_related('channel').get(pk=replica_pk)
         if replica.status in ('copying', 'uncertain'):
             raise RecoveryConflict('Reconcile uncertain copy before deletion.')
+        if is_split(file):
+            event(file, 'replica_delete_started', actor.pk, replica_id=replica.pk)
+            try:
+                from files.parts.lifecycle import remove_part_replicas
+                remove_part_replicas(file, replica)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            event(file, 'replica_deleted', actor.pk, replica_id=replica.pk)
+            return
         if replica.channel_id == file.channel_id and replica.message_id == file.message_id:
             raise RecoveryConflict('Cannot remove the primary through the replica endpoint.')
         source_for(file, replica.channel_id)
@@ -287,6 +365,7 @@ def remove_replica(file_pk, replica_pk, actor):
         replica.save()
         event(file, 'replica_delete_started', actor.pk, replica_id=replica.pk)
         if replica.message_id:
+            ensure_unshared(replica.channel_id, replica.message_id, file)
             delete_message_via_user_client(replica.channel.chat_id, replica.message_id)
             if inspect_copy(replica.channel, replica.message_id):
                 raise RecoveryConflict('Provider still returns the deleted replica.')
@@ -312,18 +391,36 @@ def purge(file_pk, actor=None):
             raise RecoveryConflict('Legacy backup location is untracked; reconcile before purge.')
         if any(r.status in ('copying', 'uncertain') for r in replicas):
             raise RecoveryConflict('Resolve uncertain copies before purging.')
-        event(file, 'purge_started', actor)
+        if is_split(file):
+            event(file, 'purge_started', actor)
+            try:
+                from files.parts.lifecycle import purge_parts
+                purge_parts(file)
+            except _split_conflicts() as exc:
+                raise RecoveryConflict(str(exc)) from exc
+            event(file, 'purged', actor)
+            return
+        ensure_unshared(file.channel_id, file.message_id, file)
         for replica in replicas:
             if replica.message_id:
-                delete_message_via_user_client(replica.channel.chat_id, replica.message_id)
-                if inspect_copy(replica.channel, replica.message_id):
-                    raise RecoveryConflict('Replica deletion not confirmed.')
-            replica.status = 'deleted'
-            replica.save(update_fields=['status'])
-            event(file, 'purge_replica_deleted', actor, replica_id=replica.pk)
-        delete_message_via_user_client(file.channel.chat_id, file.message_id)
-        if inspect_copy(file.channel, file.message_id):
-            raise RecoveryConflict('Primary deletion not confirmed.')
+                ensure_unshared(replica.channel_id, replica.message_id, file)
+        event(file, 'purge_started', actor)
+        try:
+            for replica in replicas:
+                if replica.message_id:
+                    delete_message_via_user_client(replica.channel.chat_id, replica.message_id)
+                    if inspect_copy(replica.channel, replica.message_id):
+                        raise RecoveryConflict('Replica deletion not confirmed.')
+                replica.status = 'deleted'
+                replica.save(update_fields=['status'])
+                event(file, 'purge_replica_deleted', actor, replica_id=replica.pk)
+            delete_message_via_user_client(file.channel.chat_id, file.message_id)
+            if inspect_copy(file.channel, file.message_id):
+                raise RecoveryConflict('Primary deletion not confirmed.')
+        except Exception as exc:
+            # The clock of refuse_while_purge_undecided() starts at the last request.
+            event(file, 'purge_interrupted', actor, error_type=type(exc).__name__)
+            raise
         file.purged_at = timezone.now()
         file.save(update_fields=['purged_at'])
         event(file, 'purged', actor)

@@ -1,0 +1,198 @@
+# Seed rules: promises TeleStore already kept before Stage E (PHILOSOPHY.md §3).
+#
+# Each rule was re-read against the code on 2026-12-19 (Stage E). Where the
+# philosophy's one-line wording was broader than what the code guarantees, the
+# rule below states what the code actually does and a note says why.
+#
+# "planned:<file>" in design/monitor means the check does not exist yet; the
+# named file lists the rule ID with the work still to do (see README.md).
+
+- id: INV-UPL-001
+  rule: >-
+    The bytes TeleStore stages and sends to storage are exactly the bytes it
+    received, and when the client supplies a SHA-256 (API uploads always do,
+    the browser sends one at finalize) an upload whose staged bytes have a
+    different SHA-256 is never accepted.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#FinalizeImpliesHashMatch
+  monitor: completed_receipts_match_job
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    The philosophy wording says "sha256 match" unconditionally. A browser
+    session upload that sends no digest (older web clients) is accepted on size
+    alone; its staged copy is still hashed and that hash is what later stages
+    verify (materialize_for_transfer). Bytes stored in Telegram are not re-read
+    after the send; that is INV-UPL-003's planned monitor.
+
+- id: INV-UPL-002
+  rule: >-
+    Retrying an upload request that carries an idempotency identity (an API
+    Idempotency-Key, or the same resumable receipt) never creates a second
+    upload job or stored file.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#AtMostOneJob
+  monitor: one_job_per_receipt
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Narrowed from "any upload request": a plain browser POST to /files/upload/
+    without an Idempotency-Key is a new upload each time by design.
+
+- id: INV-UPL-003
+  rule: >-
+    An upload job is successful only when it links a stored file whose size
+    equals the staged size, and the stored file points at a Telegram message.
+  area: uploads
+  tier: A
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: successful_jobs_have_files
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    "All stored pieces exist and are verified" becomes a multi-part rule in
+    Stage 2 (parts.yaml). Today a file is one Telegram message; whether that
+    message still exists is not re-checked after the send (see BACKLOG.md).
+
+- id: INV-UPL-004
+  rule: >-
+    A crash at any registered crashpoint leaves an upload resumable, retryable
+    or cleanly failed; never completed with missing or wrong bytes.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#FinalizeImpliesComplete
+    - specs/upload/Chunks.tla#EventuallyFinalized
+  monitor: finalizing_receipts_not_stuck
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Proven for the resumable receipt path (Chunks.tla) and fault-tested at
+    every crashpoint in KNOWN_CRASHPOINTS. The Celery transfer path keeps its
+    existing outbox/lease/reconcile tests; crashpoints there arrive with Stage 2.
+
+- id: INV-DEL-001
+  rule: >-
+    TeleStore deletes a file's Telegram messages only when purging a file that
+    is soft-deleted and past its recovery deadline, after unresolved copies are
+    reconciled; an owner may separately remove a non-primary replica of a file.
+  area: deletion
+  tier: A
+  design:
+    - specs/deletion/Lifecycle.tla#NeededMessageNeverDeleted
+    - specs/deletion/Lifecycle.tla#PurgedOnlyAfterDeadline
+  monitor: no_purge_before_recovery_deadline
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    The philosophy wording ("never deleted while any file references it")
+    assumes messages can be shared. Today no code path makes two StoredFile
+    rows share a message (dedup only reports a duplicate), but there is no
+    database constraint either. The model covers two files sharing one message.
+    Assumption: Telegram carries out a timed-out delete within 10 minutes or
+    never (recovery.PURGE_SETTLE, finding D-2).
+
+- id: INV-DEL-002
+  rule: >-
+    A trashed file can be restored by its owner until its recovery deadline
+    (deleted_at + BACKUP_RECOVERY_DAYS, default 60 days).
+  area: deletion
+  tier: A
+  design:
+    - specs/deletion/Lifecycle.tla#RestorableUntilDeadline
+  monitor: trashed_files_have_recovery_deadline
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    The window is configurable; 60 days is the default, not a constant. The
+    model shows the bytes are kept. If a worker dies while it holds the file's
+    operation lock, the restore itself waits until an operator unlocks the file.
+
+- id: INV-ACC-001
+  rule: >-
+    A user can never read, list, share or delete another user's file, and an
+    API key only sees the receipts it created.
+  area: access
+  tier: A
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-SHR-001
+  rule: >-
+    An expired or revoked share link (wrong share_version, private file, past
+    public_expires_at) serves nothing.
+  area: sharing
+  tier: A
+  design:
+    - specs/sharing/Links.tla#RevokedLinkServesNothing
+    - specs/sharing/Links.tla#ExpiredLinkServesNothing
+    - specs/sharing/Links.tla#NotSharedServesNothing
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Every change to a public share raises share_version (S-1, fixed 2026-12-22).
+    A share without an expiry has no token: sharing the file
+    without an expiry again reopens the same plain URL.
+
+- id: INV-CMP-001
+  rule: >-
+    Requests made by released SDKs (0.2.2, 0.2.3) still succeed with the same
+    meaning: same status codes and the response fields those SDKs read.
+  area: compat
+  tier: A
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Checked by replaying recorded transcripts (tests/support/transcripts/).
+    A design model is not meaningful for a wire contract; the backlog asks the
+    owner to confirm "n/a" for this rule's design layer.
+
+- id: INV-OBS-001
+  rule: >-
+    An owner-console metric that was not collected is reported with status
+    not_collected and a null value, never as zero or healthy.
+  area: observability
+  tier: B
+  design: []
+  monitor: null
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-OPS-001
+  rule: >-
+    Every owner-console command (today: upload and part retry) records a durable
+    CommandReceipt with actor, reason and expected state version before it
+    takes effect, and executes at most once per idempotency key.
+  area: operations
+  tier: B
+  design: []
+  monitor: null
+  added: "seed (verified Stage E, 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Narrowed from "every owner write action": Django admin edits and recovery
+    actions record RecoveryEvent rows but not always before the effect.
+    Widening this is part of the Control Center plan.

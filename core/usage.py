@@ -25,6 +25,13 @@ def storage_usage(request):
         added_month=Count('id', filter=Q(created_at__gte=now - timedelta(days=30))),
     )
     summary['used_bytes'] = summary['used_bytes'] or 0
+    from files.quota import quota_bytes, stored_bytes
+    quota = quota_bytes()
+    if quota:
+        # Only when a quota is configured. Quota usage includes the recycle
+        # bin, which still holds restorable bytes.
+        summary['quota_bytes'] = quota
+        summary['quota_used_bytes'] = stored_bytes(request.user)
     counts = dict(files.filter(created_at__gte=start)
         .annotate(day=TruncDate('created_at', tzinfo=dt_timezone.utc))
         .values('day').annotate(count=Count('id')).values_list('day', 'count'))

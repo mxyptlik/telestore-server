@@ -138,3 +138,18 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [ ] Validate the target proxy and measure actual Telegram performance at the hosted upload limit and expected concurrency. Repeat the cancellation and worker-interruption drills against the intended deployment.
 - [ ] Finalize hosted-service disclosures and provider terms review before accepting customer files.
 - [ ] Confirm revocation for any historical Telegram sessions and rotation for exposed credentials. Keep the legacy repository private.
+
+## Stage 1: fast uploads — 19 December 2026
+
+- [x] Parallel, out-of-order resumable chunks with durable range tracking, idempotent retries, range listing and complete-and-verified finalize; old sequential protocol unchanged.
+- [x] Shared adaptive (AIMD) controller in the SDK and web app with a common golden trace.
+- [x] Web app: start sending immediately (streamed SHA-256), resume after refresh, unfinished-upload prompt, folder upload, upload panel states, speed/ETA, pause/resume.
+- [x] SDK parallel uploads with `parallel=False` and `max_parallel_chunks` escape hatches (ships in the next SDK release; version not bumped).
+- [x] FloodWait backoff for Telegram part uploads with mocked tests.
+- [x] Duplicate skip check behind `UPLOAD_DEDUP_CHECK_ENABLED` (default off).
+- [x] Offline benchmark `tools/bench_upload.py`.
+- [ ] Measure a real 1 GB upload end to end (first byte, MB/s, total) on the hosted proxy, sequential versus adaptive.
+- [x] Per-user cap for parallel chunk threads on the web server (`UPLOAD_USER_MAX_PARALLEL_CHUNKS`).
+- [ ] Raise `TELEGRAM_SESSION_TRANSFER_CONCURRENCY` only after measuring FloodWait on a real account; consider a session pool.
+- [ ] Decide whether to build true storage deduplication (reference counting across purge, replica removal and restore).
+- [ ] Release the SDK with the parallel upload options.

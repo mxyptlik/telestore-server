@@ -174,6 +174,30 @@ def cleanup_completed_upload_staging(limit=50):
     return {'cleaned': cleaned, 'delayed': delayed}
 
 
+@shared_task
+def cleanup_abandoned_staging(limit=100):
+    """Remove staged copies whose request died before a job referenced them (F-3).
+
+    Only copies that still carry their write marker are considered, so a file
+    this code did not write, or one accepted earlier, is never deleted just
+    because the database (for example a restored backup) does not know it.
+    """
+    from core.models import StagedObject, UploadJob
+    from core.staging import get_staging_backend
+
+    backend = get_staging_backend()
+    removed = settled = 0
+    for key in backend.abandoned(settings.UPLOAD_STAGING_ABANDONED_SECONDS)[:limit]:
+        if (StagedObject.objects.filter(object_key=key).exists()
+                or UploadJob.objects.filter(staged_path__endswith=key).exists()):
+            backend.settle(key)  # The job was recorded; only the marker was left behind.
+            settled += 1
+        else:
+            backend.discard(key)
+            removed += 1
+    return {'removed': removed, 'settled': settled}
+
+
 def remove_resumable_receipt_bytes(receipt_path):
     try:
         os.unlink(receipt_path)
@@ -196,7 +220,11 @@ def cleanup_expired_resumable_uploads(limit=100):
         Q(status__in=[ResumableUpload.STATUS_RECEIVING, ResumableUpload.STATUS_FINALIZING,
                       ResumableUpload.STATUS_EXPIRED], expires_at__lte=now, upload_job__isnull=True)
         | Q(status=ResumableUpload.STATUS_COMPLETED, upload_job__isnull=False),
-    ).exclude(receipt_path='').order_by('expires_at')
+    ).exclude(receipt_path='').exclude(
+        # Split receipts (Stage 2) hold a directory of parts and may still be
+        # storing them after the client left; files.tasks.sweep_split_uploads owns them.
+        chunk_mode=ResumableUpload.MODE_SPLIT,
+    ).order_by('expires_at')
     for pk in list(receipts.values_list('pk', flat=True)[:limit]):
         with transaction.atomic():
             receipt = receipts.select_for_update().filter(pk=pk).first()
@@ -230,6 +258,15 @@ def deliver_pending_operational_alerts(limit=50):
         else:
             failed += 1
     return {'delivered': delivered, 'failed': failed}
+
+
+@shared_task
+def check_invariants_task():
+    """Run every Invariant Ledger monitor; violations become deduplicated alerts."""
+    from core.invariant_monitors import run_monitors
+    results = run_monitors()
+    failing = {result.name: result.error or result.violations for result in results if result.error or result.violations}
+    return {'monitors': len(results), 'failing': failing}
 
 
 @shared_task

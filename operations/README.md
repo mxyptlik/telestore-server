@@ -27,6 +27,15 @@ Owner controls use server-side authorization and CSRF checks.
 
 - **Backups:** list recorded runs and deliberately queue a new file-replica run. Duplicate active owner submissions are blocked. An uncertain dispatch remains pending for inspection.
 - **Upload retry:** preview and execute a narrowly eligible confirmed-failure retry, with a short-lived receipt, version checks, idempotency and audit. Accepted means queued; workers still determine success.
+- **Part retry:** list the parts of active split uploads that used every automatic attempt ("Part 3 of 10"), then preview and confirm a fresh set of attempts for one part, under the same rules. The part, its upload and its state version (`updated_at` in microseconds) are re-checked under row locks and by a compare-and-swap, so a part that recovered, an upload that ended or a second owner gives a conflict and changes nothing. The upload pump is enqueued only after the commit. Only known reason codes are shown; anything else reads `transfer_failed`.
+
+| Part-retry endpoint | Purpose |
+|---|---|
+| `GET /api/v1/ops/uploads/parked-parts/` | Latest 25 parked parts |
+| `POST /api/v1/ops/commands/retry-part/preview/` | `part_id`, `state_version`, `reason`; creates the receipt |
+| `POST /api/v1/ops/commands/retry-part/execute/` | `preview_id`, `idempotency_key` (UUID) |
+
+A `CommandReceipt` targets exactly one upload job or one part. Migration `0006` refuses to reverse while part receipts exist, because dropping them would lose audit records.
 
 Backup channels must be configured for each room. File replicas do not replace database snapshots. Read the [backup/recovery guide](../docs/guides/BACKUP_RECOVERY.md) before enabling scheduled runs.
 
@@ -37,7 +46,7 @@ Backup channels must be configured for each room. File replicas do not replace d
 | `models.py`, `migrations/` | Metrics, coverage, heartbeat and command persistence |
 | `events.py`, `signals.py` | Activity and upload-completion recording |
 | `middleware.py`, `streaming.py` | Request and delivery instrumentation |
-| `commands.py` | Guarded upload-retry domain operations |
+| `commands.py` | Guarded upload-retry and part-retry domain operations |
 | `views.py`, `backup_views.py` | Owner-only application interfaces |
 | `tasks.py`, `management/commands/` | Queue heartbeat and retention tasks |
 

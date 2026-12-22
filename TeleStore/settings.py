@@ -223,6 +223,29 @@ UPLOAD_INCOMPLETE_RECEIPT_TTL_SECONDS = config('UPLOAD_INCOMPLETE_RECEIPT_TTL_SE
 UPLOAD_RESUMABLE_DIR = config('UPLOAD_RESUMABLE_DIR', default=os.path.join(BASE_DIR, 'upload_resumable'))
 UPLOAD_RESUMABLE_CHUNK_MAX_BYTES = config('UPLOAD_RESUMABLE_CHUNK_MAX_BYTES', default=16 * 1024 ** 2, cast=int)
 UPLOAD_RESUMABLE_TTL_SECONDS = config('UPLOAD_RESUMABLE_TTL_SECONDS', default=24 * 60 * 60, cast=int)
+# Clients that ask for it may send chunks of one upload out of order and in
+# parallel. Each in-flight chunk occupies one web worker thread while its body
+# is received, so keep the limit below gunicorn workers x threads (default
+# deploy: 1 x 4). Old clients and old receipts keep the sequential protocol.
+UPLOAD_RESUMABLE_PARALLEL_ENABLED = config('UPLOAD_RESUMABLE_PARALLEL_ENABLED', default=True, cast=bool)
+UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS = config('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS', default=3, cast=int)
+if not 1 <= UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS <= 16:
+    raise ValueError('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS must be between 1 and 16')
+# All of one user's uploads together, per web process, counted before a chunk's
+# body is read. Keep it below the threads per process so one user sending many
+# files cannot make the site slow for everyone else.
+UPLOAD_USER_MAX_PARALLEL_CHUNKS = config('UPLOAD_USER_MAX_PARALLEL_CHUNKS', default=3, cast=int)
+if UPLOAD_USER_MAX_PARALLEL_CHUNKS < 1:
+    raise ValueError('UPLOAD_USER_MAX_PARALLEL_CHUNKS must be at least 1')
+UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS = config('UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS', default=120, cast=int)
+# Off by default: lets a client ask whether the same account already stores a
+# file with identical SHA-256 and size, so it can skip re-uploading it.
+UPLOAD_DEDUP_CHECK_ENABLED = config('UPLOAD_DEDUP_CHECK_ENABLED', default=False, cast=bool)
+# A crash between staging a file and recording its job leaves an unused copy.
+# Copies whose write marker is older than this are removed.
+UPLOAD_STAGING_ABANDONED_SECONDS = config('UPLOAD_STAGING_ABANDONED_SECONDS', default=6 * 60 * 60, cast=int)
+if UPLOAD_STAGING_ABANDONED_SECONDS < 3600:
+    raise ValueError('UPLOAD_STAGING_ABANDONED_SECONDS must be at least 3600')
 UPLOAD_STAGING_S3_ENDPOINT = config('UPLOAD_STAGING_S3_ENDPOINT', default='')
 UPLOAD_STAGING_S3_REGION = config('UPLOAD_STAGING_S3_REGION', default='')
 UPLOAD_STAGING_S3_BUCKET = config('UPLOAD_STAGING_S3_BUCKET', default='')
@@ -267,6 +290,13 @@ TELEGRAM_UPLOAD_PARTS_IN_FLIGHT = config('TELEGRAM_UPLOAD_PARTS_IN_FLIGHT', defa
 if not 1 <= TELEGRAM_UPLOAD_PARTS_IN_FLIGHT <= 8:
     raise ValueError('TELEGRAM_UPLOAD_PARTS_IN_FLIGHT must be between 1 and 8')
 TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS = config('TELEGRAM_UPLOAD_PART_TIMEOUT_SECONDS', default=120, cast=int)
+# FloodWait handling for large (user-session) part uploads: wait out requests up
+# to this many seconds inside the transfer; longer waits fail the attempt and the
+# upload job's normal retry schedule takes over.
+TELEGRAM_FLOOD_WAIT_MAX_SECONDS = config('TELEGRAM_FLOOD_WAIT_MAX_SECONDS', default=120, cast=int)
+TELEGRAM_FLOOD_WAIT_MAX_EVENTS = config('TELEGRAM_FLOOD_WAIT_MAX_EVENTS', default=5, cast=int)
+if TELEGRAM_FLOOD_WAIT_MAX_SECONDS < 0 or TELEGRAM_FLOOD_WAIT_MAX_EVENTS < 0:
+    raise ValueError('TELEGRAM_FLOOD_WAIT_MAX_SECONDS and TELEGRAM_FLOOD_WAIT_MAX_EVENTS must not be negative')
 _upload_positive_values = {
     'UPLOAD_MAX_FILE_BYTES': UPLOAD_MAX_FILE_BYTES,
     'UPLOAD_STAGING_MAX_BYTES': UPLOAD_STAGING_MAX_BYTES,
@@ -302,8 +332,35 @@ _upload_positive_values = {
 }
 if any(value <= 0 for value in _upload_positive_values.values()):
     raise ValueError('Upload execution limits must be positive')
-if UPLOAD_MAX_FILE_BYTES > 2 * 1024 ** 3:
-    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed the TeleStore client ceiling of 2 GiB')
+# One Telegram message holds at most 2 GiB. Larger files need split uploads
+# (Stage 2): with the flag off the old ceiling still applies.
+SINGLE_MESSAGE_MAX_BYTES = 2 * 1024 ** 3
+SPLIT_UPLOAD_MAX_FILE_BYTES = 1024 * 1024 ** 3
+if UPLOAD_MAX_FILE_BYTES > SINGLE_MESSAGE_MAX_BYTES and not FEATURE_FLAGS.get('split_uploads'):
+    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed the TeleStore client ceiling of 2 GiB '
+                     'unless FEATURE_SPLIT_UPLOADS is on')
+if UPLOAD_MAX_FILE_BYTES > SPLIT_UPLOAD_MAX_FILE_BYTES:
+    raise ValueError('UPLOAD_MAX_FILE_BYTES must not exceed 1 TiB')
+# Stage 2 split uploads (feature flag split_uploads, default off).
+UPLOAD_PART_SIZE_BYTES = config('UPLOAD_PART_SIZE_BYTES', default=1024 ** 3, cast=int)
+UPLOAD_PART_WINDOW = config('UPLOAD_PART_WINDOW', default=2, cast=int)
+UPLOAD_PART_LEASE_SECONDS = config('UPLOAD_PART_LEASE_SECONDS', default=300, cast=int)
+UPLOAD_PART_MAX_ATTEMPTS = config('UPLOAD_PART_MAX_ATTEMPTS', default=8, cast=int)
+UPLOAD_PART_RETRY_MAX_SECONDS = config('UPLOAD_PART_RETRY_MAX_SECONDS', default=600, cast=int)
+# Who may use split uploads while the flag is on: empty = everyone,
+# "superusers" = owner accounts only, otherwise comma-separated usernames.
+UPLOAD_SPLIT_USERS = config('UPLOAD_SPLIT_USERS', default='')
+# Per-user storage quota in bytes over live and trashed files; 0 = unlimited.
+UPLOAD_USER_QUOTA_BYTES = config('UPLOAD_USER_QUOTA_BYTES', default=0, cast=int)
+UPLOAD_SPLIT_ALLOW_SLOW_HASH = config('UPLOAD_SPLIT_ALLOW_SLOW_HASH', default=False, cast=bool)
+if UPLOAD_PART_SIZE_BYTES < 64 * 1024 or UPLOAD_PART_SIZE_BYTES > SINGLE_MESSAGE_MAX_BYTES or UPLOAD_PART_SIZE_BYTES % 64:
+    raise ValueError('UPLOAD_PART_SIZE_BYTES must be a multiple of 64 between 64 KiB and 2 GiB')
+if not 1 <= UPLOAD_PART_WINDOW <= 16:
+    raise ValueError('UPLOAD_PART_WINDOW must be between 1 and 16')
+if UPLOAD_PART_LEASE_SECONDS < 30 or UPLOAD_PART_MAX_ATTEMPTS < 1 or UPLOAD_PART_RETRY_MAX_SECONDS < 1:
+    raise ValueError('Split upload lease, attempts and retry delay must be positive (lease at least 30s)')
+if UPLOAD_USER_QUOTA_BYTES < 0:
+    raise ValueError('UPLOAD_USER_QUOTA_BYTES must not be negative')
 if UPLOAD_HEARTBEAT_SECONDS >= UPLOAD_LEASE_SECONDS:
     raise ValueError('UPLOAD_HEARTBEAT_SECONDS must be lower than UPLOAD_LEASE_SECONDS')
 if UPLOAD_STAGING_BACKEND not in {'filesystem', 's3'}:
@@ -357,11 +414,15 @@ CELERY_TASK_ACKS_LATE = config('CELERY_TASK_ACKS_LATE', default=True, cast=bool)
 CELERY_TASK_REJECT_ON_WORKER_LOST = config('CELERY_TASK_REJECT_ON_WORKER_LOST', default=False, cast=bool)
 CELERY_TASK_ROUTES = {
     'core.tasks.upload_large_file_task': {'queue': TELEGRAM_SESSION_QUEUE},
+    # Split-upload work that talks to Telegram through the owner session.
+    'files.tasks.transfer_part_task': {'queue': TELEGRAM_SESSION_QUEUE},
+    'files.tasks.sweep_split_uploads': {'queue': TELEGRAM_SESSION_QUEUE},
 }
 CELERY_WORKER_PREFETCH_MULTIPLIER = config('CELERY_WORKER_PREFETCH_MULTIPLIER', default=1, cast=int)
 
 # Automatic failover remains disabled until a restore drill validates it.
 CELERY_BEAT_SCHEDULE = {}
+INVARIANT_MONITOR_INTERVAL_SECONDS = config('INVARIANT_MONITOR_INTERVAL_SECONDS', default=900, cast=int)
 if BACKUP_SCHEDULE_ENABLED:
     CELERY_BEAT_SCHEDULE['verified-replica-backup'] = {
         'task': 'core.tasks.schedule_replica_backup',
@@ -384,6 +445,10 @@ CELERY_BEAT_SCHEDULE.update({
         'task': 'core.tasks.cleanup_completed_upload_staging',
         'schedule': 60,
     },
+    'cleanup-abandoned-staging': {
+        'task': 'core.tasks.cleanup_abandoned_staging',
+        'schedule': 1800,
+    },
     'cleanup-expired-resumable-uploads': {
         'task': 'core.tasks.cleanup_expired_resumable_uploads',
         'schedule': 300,
@@ -395,6 +460,15 @@ CELERY_BEAT_SCHEDULE.update({
     'mark-stale-upload-workers': {
         'task': 'core.tasks.mark_stale_upload_workers',
         'schedule': 30,
+    },
+    'sweep-split-uploads': {
+        'task': 'files.tasks.sweep_split_uploads',
+        'schedule': 60,
+    },
+    # Every Invariant Ledger monitor of every stage, once per interval.
+    'check-invariants': {
+        'task': 'core.tasks.check_invariants_task',
+        'schedule': INVARIANT_MONITOR_INTERVAL_SECONDS,
     },
     'deliver-operational-alerts': {
         'task': 'core.tasks.deliver_pending_operational_alerts',

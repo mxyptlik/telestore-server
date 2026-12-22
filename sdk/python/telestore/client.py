@@ -10,7 +10,10 @@ import json as _json
 import hashlib
 import math
 import re
+import threading
 import time
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import os
 import tempfile
 import mimetypes
@@ -20,7 +23,7 @@ from io import BytesIO
 from requests_toolbelt.multipart.encoder import MultipartEncoder
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from typing import IO, Any, Dict, Iterator, List, Optional, Union, cast
+from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Union, cast
 
 import requests
 
@@ -33,16 +36,44 @@ from .exceptions import (
     UploadError,
     TeleStoreError,
 )
+from .adaptive import AdaptiveController, parse_retry_after, take_window_piece
 from .models import UploadedFile
 from .utils import detect_mime_type, get_file_size
 
-# 2 GiB — TeleStore's hard upload limit.
+# 2 GiB — the largest file stored as one Telegram message.
 _MAX_FILE_SIZE: int = 2 * 1024 ** 3
+# Resumable uploads above _MAX_FILE_SIZE ask the server to store the file in
+# parts (servers with split uploads enabled; others reject the size). The
+# server's own limit (UPLOAD_MAX_FILE_BYTES) is reported in its error.
+_MAX_SPLIT_FILE_SIZE: int = 1024 ** 4
+# How long a split upload may wait for the server's part window to move, and
+# for the server to finish storing parts after the last byte.
+_SPLIT_STALL_SECONDS = 15 * 60
 
 # Chunk size used when streaming download responses.
 _DOWNLOAD_CHUNK_SIZE: int = 8192
 _RESUMABLE_CHUNK_SIZE = 8 * 1024 ** 2
 _RESUMABLE_ATTEMPTS = 3
+# Consecutive retryable chunk failures tolerated by the parallel path.
+_PARALLEL_FAILURE_LIMIT = 8
+# How long chunks may wait while the account's other uploads use its share.
+_USER_BUSY_SECONDS = 15 * 60
+
+
+def _missing_ranges(ranges, size):
+    """Byte ranges of ``[0, size)`` not covered by the server's received ranges."""
+    missing, cursor = [], 0
+    try:
+        merged = sorted((int(start), int(end)) for start, end in ranges or [])
+    except (TypeError, ValueError):
+        merged = []
+    for start, end in merged:
+        if start > cursor:
+            missing.append([cursor, min(start, size)])
+        cursor = max(cursor, end)
+    if cursor < size:
+        missing.append([cursor, size])
+    return [item for item in missing if item[0] < item[1]]
 
 
 def _origin(url):
@@ -358,17 +389,37 @@ class TeleStoreClient:
         )
         return cast(Dict[str, Any], payload)
 
-    def _post_resumable_upload(self, source, filename, idempotency_key, chunk_size):
-        """Submit bounded chunks against one durable server receipt."""
+    def _post_resumable_upload(self, source, filename, idempotency_key, chunk_size, *, parallel=True,
+                               max_parallel_chunks=None, progress=None, split=False):
+        """Submit bounded chunks against one durable server receipt.
+
+        When the server advertises parallel chunks and ``parallel`` is true,
+        chunks are sent concurrently with adaptive concurrency and chunk size;
+        otherwise (older servers, ``parallel=False``) chunks go one at a time.
+        """
         try:
             key = str(uuid4() if idempotency_key is None else UUID(idempotency_key))
         except (ValueError, TypeError, AttributeError) as exc:
             raise UploadError('The upload key must be a UUID string.') from exc
+        adaptive_size = chunk_size is None
+        if adaptive_size:
+            chunk_size = _RESUMABLE_CHUNK_SIZE
         if type(chunk_size) is not int or not 1 <= chunk_size <= _RESUMABLE_CHUNK_SIZE:
             raise ValueError('chunk_size must be an integer between 1 byte and 8 MiB.')
+        if max_parallel_chunks is not None and (type(max_parallel_chunks) is not int or max_parallel_chunks < 1):
+            raise ValueError('max_parallel_chunks must be a positive integer.')
+        if max_parallel_chunks == 1:
+            parallel = False
+        if type(split) is not bool:
+            raise ValueError('split must be True or False.')
         size = get_file_size(source)
-        if not 0 < size <= _MAX_FILE_SIZE:
-            raise FileSizeError('Choose a file between 1 byte and 2 GiB.')
+        if not split and not 0 < size <= _MAX_FILE_SIZE:
+            raise FileSizeError('Choose a file between 1 byte and 2 GiB, or pass split=True '
+                                'to a server that stores large files in parts.')
+        if split and not 0 < size <= _MAX_SPLIT_FILE_SIZE:
+            raise FileSizeError('Choose a file between 1 byte and 1 TiB.')
+        if split:
+            parallel = True
         endpoint = f'{self.base_url}/files/upload/api/resumable/'
 
         def fail(message):
@@ -400,9 +451,14 @@ class TeleStoreClient:
                 limit = integer(value['chunk_max_bytes'])
                 if (receipt_id and identifier != receipt_id or integer(value['size_bytes']) != size
                         or value['sha256'] != digest or not 0 <= offset <= size or limit <= 0
-                        or value['status'] not in ('receiving', 'finalizing', 'completed', 'expired')):
+                        or value['status'] not in ('receiving', 'finalizing', 'completed', 'expired', 'failed')):
                     raise ValueError()
-                if value['status'] == 'completed':
+                if value.get('chunk_mode') == 'split':
+                    if value['status'] == 'completed' and not isinstance(value.get('file_id'), str):
+                        raise ValueError()
+                elif value['status'] == 'failed':
+                    raise ValueError()
+                elif value['status'] == 'completed':
                     if (offset != size or not isinstance(value.get('task_id'), str)
                             or not value['task_id'] or integer(value['job_id']) <= 0):
                         raise ValueError()
@@ -444,6 +500,17 @@ class TeleStoreClient:
         def recoverable(status):
             return status in (408, 429) or status >= 500
 
+        def detail(identifier):
+            try:
+                with self._session.get(f'{endpoint}{identifier}/', timeout=self.timeout) as response:
+                    return receipt(checked_response(response), identifier)
+            except requests.RequestException as exc:
+                raise fail('Could not verify receipt status. Retry with the same upload key.') from exc
+
+        def report(sent):
+            if progress is not None:
+                progress(min(sent, size), size)
+
         with ExitStack() as resources:
             if isinstance(source, (str, Path)):
                 stream = resources.enter_context(open(source, 'rb'))
@@ -465,6 +532,24 @@ class TeleStoreClient:
             mime = detect_mime_type(sample)
             if mime == 'application/octet-stream':
                 mime = mimetypes.guess_type(effective_filename)[0] or mime
+            def read_exact(offset, length):
+                try:
+                    stream.seek(offset)
+                    data = stream.read(length)
+                    if len(data) < length:
+                        pieces = bytearray(data)
+                        while len(pieces) < length:
+                            part = stream.read(length - len(pieces))
+                            if not part:
+                                break
+                            pieces.extend(part)
+                        data = bytes(pieces)
+                except OSError as exc:
+                    raise fail('Could not read the source. Retry with the same upload key.') from exc
+                if len(data) != length:
+                    raise fail('The source changed during upload.')
+                return data
+
             hasher = hashlib.sha256()
             counted = 0
             while data := stream.read(chunk_size):
@@ -480,10 +565,13 @@ class TeleStoreClient:
             # fingerprint, so a second receipt is never allocated for this call.
             for attempt in range(_RESUMABLE_ATTEMPTS):
                 try:
-                    with self._session.post(endpoint, json={
-                        'filename': effective_filename, 'size_bytes': size, 'mime_type': mime,
-                        'sha256': digest,
-                    }, headers={'Idempotency-Key': key}, timeout=self.timeout) as response:
+                    body = {'filename': effective_filename, 'size_bytes': size, 'mime_type': mime, 'sha256': digest}
+                    if parallel:
+                        body['parallel'] = True  # Older servers ignore this and stay sequential.
+                    if split:
+                        body['split'] = True
+                    with self._session.post(endpoint, json=body, headers={'Idempotency-Key': key},
+                                            timeout=self.timeout) as response:
                         if response.status_code in (200, 201):
                             current = receipt(checked_response(response))
                             break
@@ -494,8 +582,18 @@ class TeleStoreClient:
                     if attempt == _RESUMABLE_ATTEMPTS - 1:
                         raise fail('Could not create the receipt. Retry with the same upload key.') from exc
             identifier = current['upload_id']
+            if split and size > _MAX_FILE_SIZE and current.get('chunk_mode') != 'split':
+                raise fail('This server cannot store files larger than 2 GiB.')
+            if parallel and current.get('chunk_mode') in ('parallel', 'split') and current['status'] == 'receiving':
+                current = self._send_parallel_chunks(
+                    current, size=size, endpoint=endpoint, read_exact=read_exact, receipt=receipt,
+                    detail=detail, fail=fail, report=report, chunk_limit=None if adaptive_size else chunk_size,
+                    max_parallel_chunks=max_parallel_chunks, key=key)
             no_progress = 0
             rewinds = 0
+            if current.get('chunk_mode') == 'split':
+                return self._finish_split_upload(current, size=size, endpoint=endpoint, detail=detail,
+                                                 fail=fail, key=key), size, effective_filename, mime
             while True:
                 if current['status'] == 'completed':
                     return pending(current), size, effective_filename, mime
@@ -531,21 +629,7 @@ class TeleStoreClient:
                     current = lookup(identifier)
                 elif current['status'] == 'receiving':
                     length = min(chunk_size, current['chunk_max_bytes'], size - offset)
-                    try:
-                        stream.seek(offset)
-                        data = stream.read(length)
-                        if len(data) < length:
-                            pieces = bytearray(data)
-                            while len(pieces) < length:
-                                part = stream.read(length - len(pieces))
-                                if not part:
-                                    break
-                                pieces.extend(part)
-                            data = bytes(pieces)
-                    except OSError as exc:
-                        raise fail('Could not read the source. Retry with the same upload key.') from exc
-                    if len(data) != length:
-                        raise fail('The source changed during upload.')
+                    data = read_exact(offset, length)
                     try:
                         with self._session.patch(f'{endpoint}{identifier}/', data=data, headers={
                             'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': str(offset),
@@ -554,6 +638,7 @@ class TeleStoreClient:
                                 current = receipt(checked_response(response), identifier)
                                 if current['offset'] != offset + length:
                                     raise fail('Unexpected offset after an acknowledged chunk.')
+                                report(current['offset'])
                             elif response.status_code == 409:
                                 try:
                                     conflict = response.json()
@@ -584,20 +669,300 @@ class TeleStoreClient:
                 if no_progress >= _RESUMABLE_ATTEMPTS:
                     raise fail('Upload did not advance. Retry using the same upload key and file.')
 
+    def _send_parallel_chunks(self, current, *, size, endpoint, read_exact, receipt, detail, fail, report,
+                              chunk_limit, max_parallel_chunks, key):
+        """Send every missing range of a parallel receipt with adaptive concurrency.
+
+        Bytes are read on the calling thread (so any file-like source is safe);
+        each worker thread uses its own HTTP session. Returns the latest receipt;
+        the caller then completes the upload exactly as in the sequential path.
+        """
+        identifier = current['upload_id']
+        url = f'{endpoint}{identifier}/'
+
+        def as_int(value, default):
+            return value if type(value) is int and value > 0 else default
+
+        server_limit = as_int(current.get('chunk_max_bytes'), _RESUMABLE_CHUNK_SIZE)
+        controller = AdaptiveController(
+            server_max_parallel=as_int(current.get('max_parallel_chunks'), 1),
+            max_parallel=max_parallel_chunks,
+            chunk_max_bytes=server_limit if chunk_limit is None else min(chunk_limit, server_limit),
+        )
+        local = threading.local()
+        sessions = []
+        sessions_lock = threading.Lock()
+
+        def session():
+            if getattr(local, 'session', None) is None:
+                worker = _ApiSession()
+                worker.headers.update(self._session.headers)
+                for prefix, adapter in self._session.adapters.items():
+                    worker.mount(prefix, adapter)
+                local.session = worker
+                with sessions_lock:
+                    sessions.append(worker)
+            return local.session
+
+        def put(start, data):
+            began = time.monotonic()
+            try:
+                response = session().patch(url, data=data, headers={
+                    'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': str(start),
+                }, timeout=self.timeout)
+            except requests.Timeout:
+                return 'timeout', None, time.monotonic() - began
+            except requests.RequestException:
+                return 'network', None, time.monotonic() - began
+            try:
+                response.content  # Read fully so the connection is released.
+            finally:
+                response.close()
+            return response.status_code, response, time.monotonic() - began
+
+        refreshes = 0
+        busy_deadline = time.monotonic() + _USER_BUSY_SECONDS
+        split = current.get('chunk_mode') == 'split'
+        window = {'end': None, 'wait': None, 'blocked': False}
+        stall_deadline = time.monotonic() + _SPLIT_STALL_SECONDS
+        last_received = -1
+
+        def window_end_of(value):
+            end = value.get('window_end') if split else None
+            return end if type(end) is int and end >= 0 else None
+
+        while True:
+            missing = deque(_missing_ranges(current.get('received_ranges'), size))
+            sent = size - sum(end - start for start, end in missing)
+            report(sent)
+            retry = deque()
+            futures = {}
+            failures = 0
+            refresh = False
+            window.update(end=window_end_of(current), wait=None, blocked=False)
+
+            def take():
+                if retry:
+                    return retry.popleft()
+                if not missing:
+                    return None
+                if split:
+                    # Lowest offsets first, never past the server's part window.
+                    piece, remaining = take_window_piece(
+                        list(missing), window['end'], controller.next_chunk_size(missing[0][1] - missing[0][0]))
+                    if piece is None:
+                        window['blocked'] = True
+                        return None
+                    missing.clear()
+                    missing.extend(remaining)
+                    return piece
+                start, end = missing[0]
+                length = controller.next_chunk_size(end - start)
+                if start + length >= end:
+                    missing.popleft()
+                    return start, end
+                missing[0] = [start + length, end]
+                return start, start + length
+
+            pool = ThreadPoolExecutor(max_workers=controller.max_concurrency,
+                                      thread_name_prefix='telestore-upload')
+            try:
+                while True:
+                    pause = controller.delay()
+                    while not pause and not refresh and len(futures) < controller.concurrency:
+                        piece = take()
+                        if piece is None:
+                            break
+                        start, end = piece
+                        futures[pool.submit(put, start, read_exact(start, end - start))] = piece
+                    if not futures:
+                        if pause and (retry or missing) and not refresh:
+                            time.sleep(pause)
+                            continue
+                        break
+                    done, _ = wait(futures, timeout=pause or None, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        start, end = futures.pop(future)
+                        status, response, elapsed = future.result()
+                        body = None
+                        if response is not None:
+                            try:
+                                body = response.json()
+                            except ValueError:
+                                body = None
+                        code = body.get('code') if isinstance(body, dict) else None
+                        if status == 200:
+                            current = receipt(body, identifier)
+                            if split:
+                                window['end'] = window_end_of(current)
+                            controller.on_success(end - start, elapsed)
+                            failures = 0
+                            busy_deadline = time.monotonic() + _USER_BUSY_SECONDS
+                            sent += end - start
+                            controller.record_progress(sent)
+                            report(sent)
+                            continue
+                        if split and status == 429 and code == 'part_window_full':
+                            # Not congestion: the server is still storing earlier parts.
+                            window['blocked'] = True
+                            window['wait'] = parse_retry_after(response.headers.get('Retry-After'))
+                            missing.appendleft([start, end])
+                            refresh = True
+                            continue
+                        retryable = (status in ('timeout', 'network') or code in (
+                            'range_in_flight', 'too_many_parallel_chunks', 'receipt_busy')
+                            or (type(status) is int and (status in (408, 429) or status >= 500)))
+                        if retryable:
+                            if code == 'too_many_user_chunks':
+                                # Other uploads of this account are using its share: wait for a turn.
+                                gave_up = time.monotonic() >= busy_deadline
+                            else:
+                                failures += 1
+                                gave_up = failures > _PARALLEL_FAILURE_LIMIT
+                            if gave_up:
+                                raise fail('Upload did not advance. Retry using the same upload key and file.')
+                            retry.append((start, end))
+                            controller.on_failure(
+                                retry_after=parse_retry_after(response.headers.get('Retry-After'))
+                                if response is not None else None,
+                                timeout=status == 'timeout')
+                            continue
+                        if status in (409, 410):
+                            # Finalized, reset or expired elsewhere: re-read authoritative state.
+                            refresh = True
+                            continue
+                        try:
+                            self._raise_for_response(response, UploadError)
+                        except TeleStoreError as exc:
+                            exc.idempotency_key = key
+                            raise
+                        raise fail('Unexpected chunk response.')
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+            finally:
+                pool.shutdown(wait=True)
+                for worker in sessions:
+                    worker.close()
+                sessions.clear()
+            if split and (window['blocked'] or refresh) and missing:
+                received = current.get('received_bytes')
+                if received != last_received:
+                    last_received = received
+                    stall_deadline = time.monotonic() + _SPLIT_STALL_SECONDS
+                elif time.monotonic() >= stall_deadline:
+                    raise fail('The server stopped accepting parts. Retry later with the same upload key.')
+                time.sleep(min(30.0, window['wait'] if window['wait'] is not None else 1.0))
+                current = detail(identifier)
+                if current['status'] != 'receiving':
+                    return current
+                continue
+            # Replies can be handled out of order, so the last one may describe an
+            # older state. Only a fresh receipt proves that bytes are missing.
+            stale = current['offset'] != size
+            if not refresh and not stale:
+                return current
+            refreshes += 1
+            if refreshes > _RESUMABLE_ATTEMPTS:
+                raise fail('The upload receipt kept changing. Retry using the same upload key and file.')
+            current = detail(identifier)
+            if current['status'] != 'receiving':
+                return current
+
+    def _finish_split_upload(self, current, *, size, endpoint, detail, fail, key):
+        """Complete a split receipt and wait until the server stops storing parts.
+
+        Returns ``{'status': 'completed', 'file_id': ..., ...}`` once the file is
+        ready. Unlike one-message uploads there is no task: the receipt itself
+        reports progress, so this polls ``GET`` on the receipt.
+        """
+        identifier = current['upload_id']
+        url = f'{endpoint}{identifier}/'
+        deadline = time.monotonic() + _SPLIT_STALL_SECONDS
+        stored = -1
+        while True:
+            status = current['status']
+            if status == 'completed':
+                return {'status': 'completed', 'file_id': current['file_id'], 'upload_id': identifier,
+                        'idempotency_key': key, 'sha256': current.get('sha256'), 'size_bytes': size}
+            if status == 'failed':
+                raise fail(f"The server could not store the file ({current.get('error_code') or 'failed'}). "
+                           'Upload it again with a new upload key.')
+            if status == 'expired':
+                raise fail('The upload receipt expired. Check the original upload key.')
+            if status == 'receiving':
+                if current['offset'] != size:
+                    raise fail('The upload stopped before every byte was sent. Retry with the same upload key.')
+                try:
+                    with self._session.post(f'{url}complete/', timeout=self.timeout) as response:
+                        if response.status_code not in (202, 409) and response.status_code < 500:
+                            self._raise_for_response(response, UploadError)
+                except requests.RequestException:
+                    pass
+            else:
+                parts = current.get('parts_stored')
+                if parts != stored:
+                    stored = parts
+                    deadline = time.monotonic() + _SPLIT_STALL_SECONDS
+                elif time.monotonic() >= deadline:
+                    raise fail('The server has not stored a part for a long time. '
+                               'Check the upload later with the same upload key.')
+                if current.get('parts_failed'):
+                    raise fail('The server could not store part of the file after several attempts. '
+                               'Ask the administrator to retry it, then check again with the same upload key.')
+                time.sleep(self.poll_interval)
+            current = detail(identifier)
+
     def upload_resumable_async(
         self, source: Union[str, Path, bytes, IO[bytes]], filename: Optional[str] = None, *,
-        idempotency_key: Optional[str] = None, chunk_size: int = _RESUMABLE_CHUNK_SIZE,
+        idempotency_key: Optional[str] = None, chunk_size: Optional[int] = None,
+        parallel: bool = True, max_parallel_chunks: Optional[int] = None,
+        progress: Optional[Callable[[int, int], None]] = None, split: bool = False,
     ) -> Dict[str, Any]:
-        """Stage a file in bounded requests and return its durable job."""
-        payload, _, _, _ = self._post_resumable_upload(source, filename, idempotency_key, chunk_size)
+        """Stage a file in bounded requests and return its durable job.
+
+        ``parallel`` (default on) sends chunks concurrently when the server
+        supports it, adapting the number in flight (at most 6, or
+        ``max_parallel_chunks``) and the chunk size to the connection. Set
+        ``parallel=False`` or ``max_parallel_chunks=1`` to force one chunk at a
+        time. ``chunk_size`` (at most 8 MiB) fixes the largest chunk; leave it
+        unset to let the client size chunks. ``progress(sent, total)`` is
+        called as bytes are acknowledged.
+
+        ``split=True`` asks a server with split uploads enabled to store the
+        file in parts, which allows files larger than 2 GiB (up to the
+        server's ``UPLOAD_MAX_FILE_BYTES``). Chunks then go lowest offset first
+        and never beyond the server's part window, and this call returns
+        ``{'status': 'completed', 'file_id': ...}`` once every part is stored:
+        a split upload has no task to poll. Servers without split uploads keep
+        files up to 2 GiB in one message as before.
+        """
+        payload, _, _, _ = self._post_resumable_upload(
+            source, filename, idempotency_key, chunk_size, parallel=parallel,
+            max_parallel_chunks=max_parallel_chunks, progress=progress, split=split)
         return cast(Dict[str, Any], payload)
 
     def upload_resumable(
         self, source: Union[str, Path, bytes, IO[bytes]], filename: Optional[str] = None, *,
-        idempotency_key: Optional[str] = None, chunk_size: int = _RESUMABLE_CHUNK_SIZE,
+        idempotency_key: Optional[str] = None, chunk_size: Optional[int] = None,
+        parallel: bool = True, max_parallel_chunks: Optional[int] = None,
+        progress: Optional[Callable[[int, int], None]] = None, split: bool = False,
     ) -> UploadedFile:
-        """Resume the same file using the same UUID and wait for storage completion."""
-        payload, size, name, mime = self._post_resumable_upload(source, filename, idempotency_key, chunk_size)
+        """Resume the same file using the same UUID and wait for storage completion.
+
+        Accepts the same transfer options as :meth:`upload_resumable_async`,
+        including ``split=True`` for files larger than 2 GiB.
+        """
+        payload, size, name, mime = self._post_resumable_upload(
+            source, filename, idempotency_key, chunk_size, parallel=parallel,
+            max_parallel_chunks=max_parallel_chunks, progress=progress, split=split)
+        if payload.get('status') == 'completed' and payload.get('file_id'):
+            # A file stored in parts: it is already ready (see _finish_split_upload).
+            file_id = payload['file_id']
+            return UploadedFile(file_id=file_id, view_url=f'{self.base_url}/files/view/{file_id}/',
+                                download_url=f'{self.base_url}/files/download/{file_id}/',
+                                original_filename=name, size_bytes=size, mime_type=mime)
         try:
             return self._wait_for_upload(payload['task_id'], name, size, mime)
         except TeleStoreError as exc:

@@ -35,6 +35,8 @@ FEATURES = {
     'backup_jobs': Feature('Replica backup copying, including direct and Celery entry points.'),
     'channel_failover': Feature('Read-only channel monitoring; automatic promotion remains disabled.'),
     'operational_alerts': Feature('Persist and optionally deliver superadmin operational alerts.'),
+    'split_uploads': Feature('Stage 2: store large uploads as several Telegram messages (parts), '
+                             'allowing files above 2 GiB up to UPLOAD_MAX_FILE_BYTES.', default=False),
 }
 
 
@@ -63,6 +65,7 @@ ROUTE_FEATURES = {
     'complete_resumable_upload': 'dashboard_uploads', 'file_library': 'file_listing',
     'api_create_resumable_upload': 'api_uploads', 'api_resumable_upload_chunk': 'api_uploads',
     'api_complete_resumable_upload': 'api_uploads',
+    'upload_dedup_check': 'dashboard_uploads', 'api_upload_dedup_check': 'api_uploads',
     'retry_upload': 'upload_retry', 'list_files': 'file_listing',
     'uploaded_files_page_json': 'file_listing', 'view_file': 'file_view',
     'download_file': 'file_download', 'delete_file_api': 'file_deletion',

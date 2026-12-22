@@ -13,7 +13,8 @@ from pathlib import Path
 import httpx
 import requests
 from telethon import TelegramClient, functions, types
-from telethon.errors import ChannelPrivateError
+from telethon.errors import ChannelPrivateError, FloodWaitError
+import random
 from django.conf import settings
 from django.core.cache import cache
 
@@ -648,6 +649,40 @@ def upload_file_with_bot_pool(file_path, mime_type, chat_id, max_attempts=None, 
         raise last_error
     raise Exception("No active Telegram bot is available for upload")
 
+class _FloodGate:
+    """Shared FloodWait pause for the part workers of one transfer.
+
+    Telethon sleeps through short waits itself (below the client's
+    flood_sleep_threshold). Longer waits arrive here as FloodWaitError: every
+    worker pauses until the wait (plus a little jitter) has passed, then resends
+    its part. Waits above TELEGRAM_FLOOD_WAIT_MAX_SECONDS, or more than
+    TELEGRAM_FLOOD_WAIT_MAX_EVENTS waits in one transfer, are re-raised so the
+    upload job's own retry/backoff policy takes over instead of holding a
+    worker for a long time.
+    """
+
+    def __init__(self):
+        self.resume_at = 0.0
+        self.events = 0
+        self.max_seconds = settings.TELEGRAM_FLOOD_WAIT_MAX_SECONDS
+        self.max_events = settings.TELEGRAM_FLOOD_WAIT_MAX_EVENTS
+
+    def hold(self, exc):
+        seconds = max(0, int(getattr(exc, 'seconds', 0) or 0))
+        self.events += 1
+        if seconds > self.max_seconds or self.events > self.max_events:
+            raise exc
+        pause = seconds * (1 + 0.1 * random.random()) + random.random()
+        loop = asyncio.get_running_loop()
+        self.resume_at = max(self.resume_at, loop.time() + pause)
+        logger.warning('Telegram FloodWait during part upload seconds=%s event=%s', seconds, self.events)
+
+    async def wait(self):
+        loop = asyncio.get_running_loop()
+        while (delay := self.resume_at - loop.time()) > 0:
+            await asyncio.sleep(delay)
+
+
 async def _prepare_telegram_upload(client, file_path, filename):
     part_limit = settings.TELEGRAM_UPLOAD_PARTS_IN_FLIGHT
     if part_limit == 1:
@@ -662,6 +697,7 @@ async def _prepare_telegram_upload(client, file_path, filename):
         file_id = secrets.randbits(63)
         part_count = (size + part_size - 1) // part_size
         indices = iter(range(part_count))
+        flood = _FloodGate()
 
         async def upload_parts():
             # Reads and index allocation have no await between them on the owner's loop.
@@ -671,14 +707,21 @@ async def _prepare_telegram_upload(client, file_path, filename):
                 if len(part) != expected:
                     raise ValueError('Staged file size changed during Telegram transfer')
                 request = functions.upload.SaveBigFilePartRequest(file_id, index, part_count, part)
-                for retry in (False, True):
+                retried = False
+                while True:
+                    await flood.wait()
                     try:
                         async with asyncio.timeout(part_timeout):
                             if not await client(request):
                                 raise ConnectionError('Telegram did not acknowledge an upload part')
+                    except FloodWaitError as exc:
+                        # Telegram asked every request on this session to back off;
+                        # all part workers pause together, then the same part is resent.
+                        flood.hold(exc)
                     except (ConnectionError, TimeoutError):
-                        if retry:
+                        if retried:
                             raise
+                        retried = True
                         # The same file ID and part index can be written again before publication.
                         await asyncio.sleep(1)
                     else:

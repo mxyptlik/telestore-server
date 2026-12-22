@@ -42,7 +42,11 @@ class RequestMinute(models.Model):
 class CommandReceipt(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
-    job = models.ForeignKey('core.UploadJob', on_delete=models.PROTECT)
+    # Exactly one target: an upload job, or one part of a split upload (which has
+    # no job).
+    job = models.ForeignKey('core.UploadJob', on_delete=models.PROTECT, null=True, blank=True)
+    part = models.ForeignKey('core.StoredFilePart', on_delete=models.PROTECT, null=True, blank=True,
+                             related_name='owner_commands')
     expected_version = models.PositiveBigIntegerField()
     reason = models.CharField(max_length=200)
     status = models.CharField(max_length=20, default='previewed')
@@ -54,7 +58,10 @@ class CommandReceipt(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['actor', 'idempotency_key'],
-            condition=~models.Q(idempotency_key=''), name='ops_actor_command_idempotency')]
+            condition=~models.Q(idempotency_key=''), name='ops_actor_command_idempotency'),
+            models.CheckConstraint(
+                condition=models.Q(job__isnull=False, part__isnull=True) | models.Q(job__isnull=True, part__isnull=False),
+                name='ops_command_one_target')]
 
 
 class WorkerHeartbeat(models.Model):

@@ -1,5 +1,9 @@
+from contextlib import contextmanager
 from datetime import timedelta
 from unittest.mock import patch
+
+import pytest
+from django.db.models import F
 from django.test import TestCase, Client, override_settings
 from django.utils import timezone
 from core.models import (User, APIKey, TelegramChannel, DiningRoom, DiningRoomMember,
@@ -274,3 +278,51 @@ class RecoveryTests(TestCase):
         restored.save()
         request = RequestFactory().get('/', {'token': token})
         self.assertFalse(has_signed_share_access(request, restored, 'download'))
+
+    @pytest.mark.invariant('INV-SHR-001')
+    def test_trash_and_restore_never_move_the_share_version_backwards(self):
+        """S-2 (specs/sharing/LinksStaleRecovery.cfg): a share changed while trash or
+        restore runs raises share_version; writing "the version I read + 1" undid that,
+        so a later share could match a link that had been revoked."""
+        bump = StoredFile.all_objects.filter(pk=self.file.pk)
+
+        def share_changes_twice(*args, **kwargs):
+            bump.update(share_version=F('share_version') + 2)
+
+        with patch('core.recovery.exclusive', side_effect=_after_read(recovery.exclusive, share_changes_twice)):
+            recovery.soft_delete(self.file.pk)
+        self.assertEqual(bump.get().share_version, 3)
+
+        with patch('core.recovery.exclusive', side_effect=_after_read(recovery.exclusive, share_changes_twice)):
+            restored = recovery.restore(self.file.pk, self.user)
+        self.assertEqual(bump.get().share_version, 6)
+        self.assertEqual(restored.share_version, 6)
+
+    @pytest.mark.invariant('INV-DEL-001')
+    @override_settings(BACKUP_RETAIN_FINAL_COPY_AFTER_EXPIRY=False)
+    def test_staff_cannot_restore_until_a_timed_out_purge_is_decided(self):
+        """D-2 (specs/deletion/LifecycleD2.cfg): the purge's delete timed out, staff restored
+        the file at once, and Telegram then carried out the delete of a live file."""
+        recovery.soft_delete(self.file.pk)
+        StoredFile.all_objects.filter(pk=self.file.pk).update(recoverable_until=timezone.now() - timedelta(days=1))
+        self.delete_message_via_user_client.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            recovery.purge(self.file.pk)
+        with self.assertRaises(recovery.RecoveryConflict):
+            recovery.restore(self.file.pk, self.staff)
+        self.assertIsNotNone(StoredFile.all_objects.get(pk=self.file.pk).deleted_at)
+        # Once the request cannot be outstanding any more, the usual checks decide.
+        later = timezone.now() + recovery.PURGE_SETTLE
+        with patch('django.utils.timezone.now', return_value=later):
+            recovery.restore(self.file.pk, self.staff)
+        self.assertIsNone(StoredFile.all_objects.get(pk=self.file.pk).deleted_at)
+
+
+def _after_read(exclusive, action):
+    """Run ``action`` between an operation reading the file and writing it back."""
+    @contextmanager
+    def wrapped(file_pk):
+        with exclusive(file_pk) as file:
+            action()
+            yield file
+    return wrapped

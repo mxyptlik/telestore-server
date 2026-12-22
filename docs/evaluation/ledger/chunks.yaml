@@ -1,0 +1,185 @@
+# Stage 1: parallel, out-of-order resumable chunks and the adaptive uploader.
+#
+# Model:  specs/upload/Chunks.tla (actions SendChunk, ReserveRead, ReserveSwap,
+#         Write, CommitRead, CommitSwap, ExpireLease, Crash, Finalize, Stage,
+#         Link). The Hypothesis state machine in
+#         tests/files/test_eval_chunk_machine.py uses the same action names.
+# Code:   files/parallel_chunks.py, files/views.py (resumable endpoints),
+#         sdk/python/telestore/adaptive.py, frontend/src/lib/adaptiveUpload.ts,
+#         frontend/src/lib/resumableUpload.ts.
+
+- id: INV-CHK-001
+  rule: >-
+    Chunks may arrive in any order and any number of times: a chunk whose
+    bytes are already recorded is acknowledged without rewriting them, and the
+    assembled bytes equal the client's bytes whatever the arrival order.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#RecordedBytesAreClientBytes
+    - specs/upload/Chunks.tla#DuplicateNeverRewrites
+  monitor: completed_receipts_match_job
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-002
+  rule: >-
+    A parallel receipt is finalized only when its recorded ranges cover
+    [0, size) exactly, and, when a SHA-256 is known, only if the staged bytes
+    hash to it; a mismatch resets the receipt to empty and receiving.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#FinalizeImpliesComplete
+    - specs/upload/Chunks.tla#FinalizeImpliesHashMatch
+  monitor: completed_receipts_match_job
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-003
+  rule: >-
+    Concurrent chunk writes never corrupt staged bytes: while a reservation is
+    live no other request may write any of its bytes, and bytes recorded as
+    received are never rewritten by a later request.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#NoConcurrentOverlap
+    - specs/upload/Chunks.tla#RecordedNeverRewritten
+  monitor: receipt_ranges_well_formed
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+  note: >-
+    Holds under the assumption that a chunk write finishes before its
+    reservation lease (UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS, 120 s) expires.
+    TLC shows a counterexample without it (specs/README.md, finding F-1); the
+    damage is bounded because clients resend identical bytes and the finalize
+    SHA-256 check rejects any difference.
+
+- id: INV-CHK-004
+  rule: >-
+    A parallel receipt's received_ranges are always sorted, merged,
+    non-overlapping, inside [0, size), and its offset equals the contiguous
+    prefix from byte 0.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#RecordedDisjoint
+  monitor: receipt_ranges_well_formed
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-005
+  rule: >-
+    A receipt that did not opt in with a JSON boolean "parallel": true keeps
+    the old sequential protocol exactly: only the next byte offset is
+    accepted, anything else gets 409 with the current Upload-Offset.
+  area: compat
+  tier: A
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-006
+  rule: >-
+    At most UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS live reservations exist per
+    receipt; a request beyond that gets 429 with Retry-After and writes nothing.
+  area: uploads
+  tier: B
+  design:
+    - specs/upload/Chunks.tla#InflightBounded
+  monitor: null
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-007
+  rule: >-
+    Finalizing the same receipt any number of times, concurrently or after a
+    crash, links at most one upload job, and a crash between staging and
+    linking is repaired by the next finalize call.
+  area: uploads
+  tier: A
+  design:
+    - specs/upload/Chunks.tla#AtMostOneJob
+    - specs/upload/Chunks.tla#LinkedJobIsTheReceiptJob
+  monitor: one_job_per_receipt
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-008
+  rule: >-
+    If the client keeps resending missing chunks and finalize, and the server
+    eventually stops crashing, the upload is eventually finalized.
+  area: uploads
+  tier: B
+  design:
+    - specs/upload/Chunks.tla#EventuallyFinalized
+  monitor: finalizing_receipts_not_stuck
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-CHK-009
+  rule: >-
+    In one web process, at most UPLOAD_USER_MAX_PARALLEL_CHUNKS parallel or
+    split chunk requests of one user are admitted at a time, across all their
+    uploads. A refused request gets 429 with Retry-After before its body is
+    read and changes nothing; sequential chunks count but are never refused.
+  area: uploads
+  tier: B
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: null
+  added: "Stage 1 follow-up, 2026-12-22"
+  status: active
+  escapes: []
+  note: >-
+    A lock-protected counter in one process (files/upload_slots.py).
+
+- id: INV-ADP-001
+  rule: >-
+    The adaptive controller keeps concurrency within
+    [1, min(6, server max, client max)] and chunk size within
+    [min(1 MiB, server max), server max], whatever it measures.
+  area: uploads
+  tier: B
+  design: []
+  monitor: null
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-ADP-002
+  rule: >-
+    The Python SDK and browser controllers make the same decisions: for the
+    same sequence of outcomes they produce the same concurrency, chunk size
+    and backoff trace.
+  area: uploads
+  tier: B
+  design: []
+  monitor: null
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []
+
+- id: INV-ADP-003
+  rule: >-
+    After a failure the controller waits at least the server's Retry-After
+    (capped at 300 s) and otherwise backs off with bounded, jittered
+    exponential delay (at most 30 s); it never dispatches during a backoff.
+  area: uploads
+  tier: B
+  design: []
+  monitor: null
+  added: "Stage 1 (retrofit, Stage E 2026-12)"
+  status: active
+  escapes: []

@@ -7,7 +7,8 @@ import OperationsPage from '@/pages/OperationsPage';
 import { operations } from '@/api/operations';
 
 vi.mock('@/components/DashboardLayout', () => ({ default: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
-vi.mock('@/api/operations', () => ({ operations: { overview: vi.fn(), services: vi.fn(), incidents: vi.fn(), users: vi.fn(), series: vi.fn(), failedUploads: vi.fn(), retryPreview: vi.fn(), retryExecute: vi.fn() } }));
+vi.mock('@/api/operations', () => ({ operations: { overview: vi.fn(), services: vi.fn(), incidents: vi.fn(), users: vi.fn(), series: vi.fn(), failedUploads: vi.fn(), retryPreview: vi.fn(), retryExecute: vi.fn(),
+  parkedParts: vi.fn(), partRetryPreview: vi.fn(), partRetryExecute: vi.fn() } }));
 
 const meta = { observed_at: '2026-10-21T12:00:00Z', coverage_start: '2026-10-21T00:00:00Z',
   interval: { from: '2026-10-14T12:00:00Z', to: '2026-10-21T12:00:00Z', days: 7, timezone: 'UTC' } };
@@ -26,6 +27,7 @@ describe('owner operations', () => {
     vi.mocked(operations.users).mockResolvedValue({ ...meta, total: 0, page: 1, page_size: 25, results: [] });
     vi.mocked(operations.series).mockResolvedValue({ ...meta, metric: 'signups', buckets: [{ date: '2026-10-21', value: 0, status: 'available', partial: true }] });
     vi.mocked(operations.failedUploads).mockResolvedValue({ ...meta, results: [] });
+    vi.mocked(operations.parkedParts).mockResolvedValue({ ...meta, results: [] });
   });
 
   it('shows observed data without presenting missing collectors as healthy', async () => {
