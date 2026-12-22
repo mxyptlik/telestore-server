@@ -860,7 +860,7 @@ class TeleStoreClient:
                 continue
             # Replies can be handled out of order, so the last one may describe an
             # older state. Only a fresh receipt proves that bytes are missing.
-            stale = split and current['offset'] != size
+            stale = current['offset'] != size
             if not refresh and not stale:
                 return current
             refreshes += 1

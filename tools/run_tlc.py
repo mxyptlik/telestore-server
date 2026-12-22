@@ -57,15 +57,15 @@ def find_jar(explicit: str | None) -> Path:
                   ROOT / '.tools' / 'tla2tools.jar', ROOT.parent / '.tools' / 'tla2tools.jar']
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            return Path(candidate)
+            return Path(candidate).resolve()  # TLC runs in the model's folder
     sys.exit('run_tlc: tla2tools.jar not found (use --jar or TLA2TOOLS_JAR)')
 
 
 def find_java(explicit: str | None) -> str:
-    if explicit:
-        return explicit
-    if os.environ.get('JAVA'):
-        return os.environ['JAVA']
+    chosen = explicit or os.environ.get('JAVA')
+    if chosen:
+        # A path must survive the change of folder; a bare name is looked up on PATH.
+        return str(Path(chosen).resolve()) if Path(chosen).is_file() else chosen
     for tools in (ROOT / '.tools', ROOT.parent / '.tools'):
         for java in sorted(tools.glob('jdk*/bin/java*')):
             if java.name in ('java', 'java.exe'):

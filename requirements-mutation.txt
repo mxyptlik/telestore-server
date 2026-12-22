@@ -1,0 +1,4 @@
+# L7 mutation testing (Linux/macOS/WSL; see setup.cfg). Install it in a second step, in its own
+# environment: mutmut needs a newer click than the version requirements.txt pins for the server.
+# python -m pip install -r requirements-mutation.txt
+mutmut==3.10.0

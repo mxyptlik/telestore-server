@@ -52,6 +52,7 @@ HYPOTHESIS_PROFILE=nightly python -m pytest tests/files/test_eval_chunk_machine.
 (cd frontend && VITE_FAST_CHECK_RUNS=2000 npx vitest run tests/evaluation)
 
 # L7 mutation testing
+python -m pip install -r requirements-mutation.txt    # second step, separate environment: replaces the pinned click
 mutmut run && python tools/mutation_score.py --mutmut --min 70    # Linux/macOS/WSL
 (cd frontend && npx stryker run)                                  # any OS
 python tools/ast_mutation_sample.py files/parts/layout.py --tests tests/files/test_parts_reads.py   # Windows; not a mutmut score

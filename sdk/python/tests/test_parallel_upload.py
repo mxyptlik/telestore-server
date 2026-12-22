@@ -290,3 +290,29 @@ def test_missing_ranges():
     assert _missing_ranges([], 5) == [[0, 5]]
     assert _missing_ranges([[0, 5]], 5) == []
     assert _missing_ranges('garbage', 3) == [[0, 3]]
+
+
+@responses.activate
+def test_replies_read_out_of_order_do_not_fail_a_finished_upload():
+    """Two chunks are in flight and the older reply is read last. It says bytes are missing,
+    although the server has them all: nothing may be sent again and the upload must finish."""
+    data = DATA[:16]
+    server = FakeServer(data, chunk_max=8, max_parallel=2).install()
+    first_answered, all_received = threading.Event(), threading.Event()
+
+    def patch(request):
+        if int(request.headers['Upload-Offset']) == 0:
+            answer = server.patch(request)  # this receipt says 8 of 16 bytes
+            first_answered.set()
+            assert all_received.wait(10)
+            threading.Event().wait(0.3)     # let the client process the newer receipt first
+            return answer
+        assert first_answered.wait(10)
+        answer = server.patch(request)
+        all_received.set()
+        return answer
+    responses.remove(responses.PATCH, server.url)
+    responses.add_callback(responses.PATCH, server.url, callback=patch)
+    result = client().upload_resumable_async(data, idempotency_key=str(uuid4()))
+    assert result['task_id'] == 'task-1' and server.completed == 1
+    assert sorted(start for start, _ in server.patches) == [0, 8]
