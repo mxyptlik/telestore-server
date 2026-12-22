@@ -12,11 +12,11 @@ evidence log (what was run and what it found) is [RESULTS.md](RESULTS.md).
 | L1 enforcement | Ledger checker (CI job `invariant-ledger`) | `tools/check_invariant_ledger.py` |
 | L2 Design | TLA+ models and TLC runner (CI job `tlc`) | `specs/<area>/*.tla`, `*.cfg`, `specs/README.md`, `tools/run_tlc.py` |
 | L3 Examples | Ordinary tests | `tests/<app>/`, `sdk/python/tests/`, `frontend/tests/` |
-| L4 Properties | Hypothesis state machine and properties; fast-check | `tests/files/test_eval_chunk_machine.py`, `sdk/python/tests/test_eval_adaptive_properties.py`, `frontend/tests/evaluation/` |
-| L5 Faults | Crashpoints, crash-everywhere helper, fake Telegram | `core/crashpoints.py`, `tests/support/faults.py`, `tests/support/fake_telegram.py`, `tests/files/test_eval_chunk_faults.py` |
+| L4 Properties | Hypothesis state machine and properties; fast-check | `tests/files/test_eval_chunk_machine.py`, `tests/files/test_parts_state_machine.py`, `sdk/python/tests/test_eval_adaptive_properties.py`, `frontend/tests/evaluation/` |
+| L5 Faults | Crashpoints, crash-everywhere helper, fake Telegram, cross-stage coverage | `core/crashpoints.py`, `tests/support/faults.py`, `tests/support/fake_telegram.py`, `tests/files/test_eval_chunk_faults.py`, `tests/files/test_parts_crashpoints.py`, `tests/evaluation/test_crashpoint_coverage.py` |
 | L6 Compatibility | Recorded SDK transcripts, replayed every run | `tests/support/sdk_transcripts.py`, `tests/support/transcripts/`, `tests/evaluation/test_sdk_transcripts.py` |
-| L7 Test the tests | Mutation testing (nightly) | `setup.cfg` (mutmut), `frontend/stryker.config.json`, `tools/mutation_score.py` |
-| L9 Production | Invariant monitors and command | `core/invariant_monitors.py`, `python manage.py check_invariants` |
+| L7 Test the tests | Mutation testing (nightly) | `setup.cfg` (mutmut), `frontend/stryker.config.json`, `tools/mutation_score.py`, `tools/ast_mutation_sample.py` (local stand-in) |
+| L9 Production | Invariant monitors, command and schedule | `core/invariant_monitors.py` (registry), `<app>/invariant_monitors.py`, `python manage.py check_invariants`, Celery beat `check-invariants` (every `INVARIANT_MONITOR_INTERVAL_SECONDS`, default 900) |
 | Backlog | Planned models and monitors | `docs/evaluation/BACKLOG.md` |
 
 CI: `.github/workflows/checks.yml` runs the ledger check, the fast TLC models and
@@ -38,6 +38,7 @@ python tools/check_invariant_ledger.py            # --json for machine output, -
 python tools/run_tlc.py                           # every model, compared with its EXPECT line
 python tools/run_tlc.py --only Chunks.cfg
 python tools/run_tlc.py --skip-nightly            # the CI set (skips "\* RUN: nightly" configs)
+python tools/run_tlc.py --workers 2 --heap 3g --timeout 3600 --only Parts_W2All.cfg   # small machine; a timeout is INCOMPLETE, not a pass
 
 # L3-L6: everything is part of the normal suites
 python -m pytest -q
@@ -53,11 +54,13 @@ HYPOTHESIS_PROFILE=nightly python -m pytest tests/files/test_eval_chunk_machine.
 # L7 mutation testing
 mutmut run && python tools/mutation_score.py --mutmut --min 70    # Linux/macOS/WSL
 (cd frontend && npx stryker run)                                  # any OS
+python tools/ast_mutation_sample.py files/parts/layout.py --tests tests/files/test_parts_reads.py   # Windows; not a mutmut score
 
 # L9 production monitors (read-only; records deduplicated OperationalAlerts)
 python manage.py check_invariants --list
 python manage.py check_invariants --no-alerts      # report only
 python manage.py check_invariants --json           # for dashboards
+python manage.py check_part_invariants             # only the Stage 2 rules; alerts only with --alert
 ```
 
 Hypothesis profiles (`tests/support/hypothesis_profiles.py`): `ci` (default,
@@ -84,10 +87,17 @@ mutmut 3 needs `fork`, so on Windows run it in WSL; reports go to `mutants/` and
    line so only the nightly workflow runs them (CI picks up new specs by itself).
    When TLC finds a counterexample, keep its config with `\* EXPECT: violation <P>`
    until the design is fixed, then keep it as a regression of the old design.
+   Give every guard the design relies on an ablation: a `Bug` constant that removes
+   it and a config that must fail (see `Parts_Bug_*.cfg`). They run in seconds and
+   show after every spec change that the model can still catch the bug. If the
+   model is too big, reduce the state with a `VIEW` whose soundness is argued in the
+   spec, and compare it with an unreduced run (`specs/upload/README.md`).
 3. **Crashpoints.** Mark each step that changes durable state:
    `crashpoint('area_step_before_commit')`, and `register(...)` the names at import
-   time. `tests/support/faults.crash_everywhere` will then crash at each one;
-   the "every crashpoint is exercised" test fails until a fault test reaches it.
+   time. `tests/support/faults.crash_everywhere` can then crash at each one. Mark
+   the fault test `@exercises_crashpoints(...)`; it fails if it did not really
+   crash there, and `tests/evaluation/test_crashpoint_coverage.py` fails while any
+   crashpoint of any stage has no such test.
 4. **Tests.** Tag tests with `@pytest.mark.invariant('INV-...')` (Python) or put
    `[INV-...]` in the vitest `describe`/`it` name. Prefer a state machine whose
    rules use the TLA+ action names; check invariants after every step.
@@ -97,8 +107,10 @@ mutmut 3 needs `fork`, so on Windows run it in WSL; reports go to `mutants/` and
    docstring of `tests/evaluation/test_sdk_transcripts.py`) and commit it. Never
    edit a transcript to make a replay pass: it is evidence of what old clients do.
 7. **Monitors.** Add `@monitor('<name>', 'INV-...')` functions to
-   `core/invariant_monitors.py` (read-only queries that return offending ids), and
-   test each one against a seeded violation.
+   `core/invariant_monitors.py` or your app's own `invariant_monitors.py`
+   (read-only queries that return offending ids), and test each one against a
+   seeded violation. Beat, the command and alerts pick them up by themselves.
+   Check that older monitors stay quiet on the new feature's normal states.
 8. **Mutation.** Add the new Tier A module to `setup.cfg` / `stryker.config.json`.
 9. **Record the evidence** in `RESULTS.md`: TLC stats, findings, scores.
 

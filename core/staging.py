@@ -17,6 +17,7 @@ import errno
 import os
 import shutil
 import tempfile
+import time
 
 from django.conf import settings
 
@@ -132,6 +133,16 @@ class StagingBackend(ABC):
     def delete(self, staged: StagedReference) -> None:
         """Permanently remove a ready staged object."""
 
+    def settle(self, staged: StagedReference) -> None:
+        """Note that a database row now references this object."""
+
+    def abandoned(self, older_than_seconds: float) -> list[str]:
+        """Keys written but never settled or deleted, oldest writes first."""
+        return []
+
+    def discard(self, key: str) -> None:
+        """Remove everything an abandoned write left behind."""
+
 
 class FilesystemStagingBackend(StagingBackend):
     """Stage upload bytes on a local or shared filesystem volume."""
@@ -148,10 +159,14 @@ class FilesystemStagingBackend(StagingBackend):
         key = f'{identifier}.ready'
         ready_path = self._path_for_key(key)
         partial_path = self._path_for_partial(identifier)
+        marker_path = self._path_for_marker(key)
         digest = sha256()
         size_bytes = 0
 
         try:
+            # The marker says "no job references this yet". It outlives a crash,
+            # which is what lets cleanup recognise the copy as abandoned.
+            marker_path.touch(exist_ok=False)
             with partial_path.open('xb') as target:
                 for chunk in chunks:
                     data = self._coerce_chunk(chunk)
@@ -167,6 +182,7 @@ class FilesystemStagingBackend(StagingBackend):
         except Exception as exc:
             self._remove_if_exists(partial_path)
             self._remove_if_exists(ready_path)
+            self._remove_if_exists(marker_path)
             if isinstance(exc, StagingError):
                 raise
             raise_if_disk_full(exc)
@@ -238,6 +254,37 @@ class FilesystemStagingBackend(StagingBackend):
             path.unlink()
         except FileNotFoundError as exc:
             raise StagingNotFoundError(f'Staged object {key!r} was not found') from exc
+        finally:
+            self.settle(key)
+
+    def settle(self, staged: StagedReference) -> None:
+        try:
+            self._remove_if_exists(self._path_for_marker(self._key_from_reference(staged)))
+        except OSError:
+            pass  # A leftover marker is harmless: cleanup sees the job and removes it.
+
+    def abandoned(self, older_than_seconds: float) -> list[str]:
+        cutoff = time.time() - older_than_seconds
+        found = []
+        for marker in self.root.glob('.*.writing'):
+            key = f'{marker.name[1:-len(".writing")]}.ready'
+            try:
+                self._key_from_reference(key)
+                paths = [marker, self._path_for_key(key), self._path_for_partial(key.split('.', 1)[0])]
+                newest = max(path.stat().st_mtime for path in paths if path.exists())
+            except (OSError, ValueError, StagingConfigurationError):
+                continue
+            if newest < cutoff:
+                found.append((newest, key))
+        return [key for _newest, key in sorted(found)]
+
+    def discard(self, key: str) -> None:
+        key = self._key_from_reference(key)
+        if not self._path_for_marker(key).exists():
+            return
+        self._remove_if_exists(self._path_for_partial(key.split('.', 1)[0]))
+        self._remove_if_exists(self._path_for_key(key))
+        self.settle(key)
 
     def _ensure_root(self) -> None:
         try:
@@ -270,6 +317,9 @@ class FilesystemStagingBackend(StagingBackend):
 
     def _path_for_partial(self, identifier: str) -> Path:
         return self.root / f'.{identifier}.partial'
+
+    def _path_for_marker(self, key: str) -> Path:
+        return self.root / f'.{key.split(".", 1)[0]}.writing'
 
     @staticmethod
     def _coerce_chunk(chunk: bytes) -> bytes:

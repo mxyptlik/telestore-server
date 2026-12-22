@@ -231,10 +231,21 @@ UPLOAD_RESUMABLE_PARALLEL_ENABLED = config('UPLOAD_RESUMABLE_PARALLEL_ENABLED', 
 UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS = config('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS', default=3, cast=int)
 if not 1 <= UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS <= 16:
     raise ValueError('UPLOAD_RESUMABLE_MAX_PARALLEL_CHUNKS must be between 1 and 16')
+# All of one user's uploads together, per web process, counted before a chunk's
+# body is read. Keep it below the threads per process so one user sending many
+# files cannot make the site slow for everyone else.
+UPLOAD_USER_MAX_PARALLEL_CHUNKS = config('UPLOAD_USER_MAX_PARALLEL_CHUNKS', default=3, cast=int)
+if UPLOAD_USER_MAX_PARALLEL_CHUNKS < 1:
+    raise ValueError('UPLOAD_USER_MAX_PARALLEL_CHUNKS must be at least 1')
 UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS = config('UPLOAD_RESUMABLE_CHUNK_LEASE_SECONDS', default=120, cast=int)
 # Off by default: lets a client ask whether the same account already stores a
 # file with identical SHA-256 and size, so it can skip re-uploading it.
 UPLOAD_DEDUP_CHECK_ENABLED = config('UPLOAD_DEDUP_CHECK_ENABLED', default=False, cast=bool)
+# A crash between staging a file and recording its job leaves an unused copy.
+# Copies whose write marker is older than this are removed.
+UPLOAD_STAGING_ABANDONED_SECONDS = config('UPLOAD_STAGING_ABANDONED_SECONDS', default=6 * 60 * 60, cast=int)
+if UPLOAD_STAGING_ABANDONED_SECONDS < 3600:
+    raise ValueError('UPLOAD_STAGING_ABANDONED_SECONDS must be at least 3600')
 UPLOAD_STAGING_S3_ENDPOINT = config('UPLOAD_STAGING_S3_ENDPOINT', default='')
 UPLOAD_STAGING_S3_REGION = config('UPLOAD_STAGING_S3_REGION', default='')
 UPLOAD_STAGING_S3_BUCKET = config('UPLOAD_STAGING_S3_BUCKET', default='')
@@ -411,6 +422,7 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = config('CELERY_WORKER_PREFETCH_MULTIPLIER', 
 
 # Automatic failover remains disabled until a restore drill validates it.
 CELERY_BEAT_SCHEDULE = {}
+INVARIANT_MONITOR_INTERVAL_SECONDS = config('INVARIANT_MONITOR_INTERVAL_SECONDS', default=900, cast=int)
 if BACKUP_SCHEDULE_ENABLED:
     CELERY_BEAT_SCHEDULE['verified-replica-backup'] = {
         'task': 'core.tasks.schedule_replica_backup',
@@ -433,6 +445,10 @@ CELERY_BEAT_SCHEDULE.update({
         'task': 'core.tasks.cleanup_completed_upload_staging',
         'schedule': 60,
     },
+    'cleanup-abandoned-staging': {
+        'task': 'core.tasks.cleanup_abandoned_staging',
+        'schedule': 1800,
+    },
     'cleanup-expired-resumable-uploads': {
         'task': 'core.tasks.cleanup_expired_resumable_uploads',
         'schedule': 300,
@@ -449,9 +465,10 @@ CELERY_BEAT_SCHEDULE.update({
         'task': 'files.tasks.sweep_split_uploads',
         'schedule': 60,
     },
-    'check-part-invariants': {
-        'task': 'files.tasks.check_part_invariants_task',
-        'schedule': 600,
+    # Every Invariant Ledger monitor of every stage, once per interval.
+    'check-invariants': {
+        'task': 'core.tasks.check_invariants_task',
+        'schedule': INVARIANT_MONITOR_INTERVAL_SECONDS,
     },
     'deliver-operational-alerts': {
         'task': 'core.tasks.deliver_pending_operational_alerts',

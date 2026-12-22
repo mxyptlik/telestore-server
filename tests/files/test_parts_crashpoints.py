@@ -17,9 +17,11 @@ from django.utils import timezone
 from core import crashpoints, recovery
 from core.crashpoints import SimulatedCrash
 from core.models import PartOrphan, ResumableUpload, StoredFile, StoredFilePart
-from files.parts import monitors, pipeline
+from core.invariant_monitors import run_monitors
+from files.parts import pipeline
 from files.parts.layout import check_tiling
 from tests.files.parts_support import CHUNK, PART, SplitFixture
+from tests.support.faults import exercises_crashpoints
 
 DATA = random.Random(7).randbytes(3 * PART + 9)
 
@@ -81,8 +83,8 @@ class CrashRecoveryScenario(SplitFixture, TestCase):
                 held = self.telegram.data(self.channel.chat_id, row.message_id)
                 self.assertEqual(hashlib.sha256(held).hexdigest(), row.sha256, f'{name}: part {row.index}')
             # Every production monitor is quiet after recovery.
-            report = monitors.run_checks()
-            self.assertEqual({k: v['violations'] for k, v in report.items() if v['violations']}, {}, name)
+            failing = [result for result in run_monitors(record_alerts=False) if result.violations or result.error]
+            self.assertEqual(failing, [], name)
             # Trash and purge: everything goes, through the guarded queue.
             recovery.soft_delete(stored.pk)
             StoredFile.all_objects.filter(pk=stored.pk).update(recoverable_until=timezone.now() - timedelta(seconds=1))
@@ -103,6 +105,7 @@ def _make(name):
     @pytest.mark.invariant('INV-PRT-005')
     @pytest.mark.invariant('INV-PRT-007')
     @pytest.mark.invariant('INV-PRT-009')
+    @exercises_crashpoints(name)
     def test(self):
         self.run_scenario(name)
     test.__name__ = f'test_crash_at_{name}'
@@ -111,7 +114,3 @@ def _make(name):
 
 for _name in pipeline.CRASHPOINTS:
     setattr(CrashRecoveryScenario, f'test_crash_at_{_name}', _make(_name))
-
-
-def test_every_stage2_crashpoint_is_registered():
-    assert set(pipeline.CRASHPOINTS) <= crashpoints.KNOWN_CRASHPOINTS

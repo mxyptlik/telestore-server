@@ -17,7 +17,7 @@ from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
 from django.db.models.functions import Coalesce
 from django.conf import settings
 from django.core import signing
@@ -55,6 +55,7 @@ from django.http import JsonResponse, HttpResponse, HttpResponseNotFound, HttpRe
 from .downloads import UnsatisfiableRange, parse_byte_range
 from . import parallel_chunks
 from . import dedup as upload_dedup
+from .upload_slots import chunk_slots
 from core.crashpoints import crashpoint, register as register_crashpoints
 
 # Fault-injection points (Evaluation Philosophy L5); no-ops unless a test arms them.
@@ -559,6 +560,7 @@ def create_upload_job(*, uploaded_file, user, api_key, channel, mime_type, idemp
             upload_job.verification_evidence = {'server_sha256': staged.sha256, 'size_bytes': staged.size_bytes}
             upload_job.save(update_fields=['staged_object', 'storage_receipt', 'verification_evidence', 'updated_at'])
             _attempt, outbox = create_attempt_and_outbox(upload_job.id)
+        backend.settle(staged)
     except IntegrityError:
         # A concurrent completion of the same resumable receipt won the unique
         # key. Discard our duplicate staging object and return its job.
@@ -1405,6 +1407,23 @@ def _resumable_upload_chunk(request, upload_id, user, api_key=None):
         requested_offset = int(request.headers.get('Upload-Offset', ''))
     except ValueError:
         return JsonResponse({'error': 'Upload-Offset header is required', 'status': 'error'}, status=400)
+    # Released SDKs send one chunk at a time and may not expect a refusal here:
+    # sequential chunks count towards the user's total but are always admitted.
+    with chunk_slots.hold(upload.user_id, settings.UPLOAD_USER_MAX_PARALLEL_CHUNKS,
+                          refuse=upload.chunk_mode == ResumableUpload.MODE_PARALLEL) as admitted:
+        if not admitted:
+            return user_chunks_busy(upload)
+        return _receive_resumable_chunk(request, receipts, upload, api_key, requested_offset)
+
+
+def user_chunks_busy(upload):
+    """Refused before the body was read; the client waits and resends the chunk."""
+    return _chunk_error(upload, 'too_many_user_chunks',
+                        'You have several uploads sending at once; this chunk will be accepted shortly.',
+                        429, Retry_After='1')
+
+
+def _receive_resumable_chunk(request, receipts, upload, api_key, requested_offset):
     chunk = request.read(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES + 1)
     if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
         return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
@@ -1898,9 +1917,19 @@ def update_file_sharing(request, file_id):
     except (ValueError, OverflowError) as exc:
         return JsonResponse({"error": str(exc), "status": "error"}, status=400)
 
-    stored_file.is_public = is_public
-    stored_file.public_expires_at = public_expires_at
-    stored_file.save(update_fields=["is_public", "public_expires_at"])
+    with transaction.atomic():
+        try:
+            stored_file = StoredFile.objects.select_for_update().get(pk=stored_file.pk)
+        except StoredFile.DoesNotExist:
+            return JsonResponse({"error": "File not found", "status": "error"}, status=404)
+        if stored_file.is_public and (not is_public or stored_file.public_expires_at != public_expires_at):
+            # Links already handed out must stay dead, even if the owner later
+            # shares again with the same expiry (INV-SHR-001).
+            stored_file.share_version = F('share_version') + 1
+        stored_file.is_public = is_public
+        stored_file.public_expires_at = public_expires_at
+        stored_file.save(update_fields=["is_public", "public_expires_at", "share_version"])
+        stored_file.refresh_from_db(fields=["share_version"])
 
     return JsonResponse({
         "status": "success",

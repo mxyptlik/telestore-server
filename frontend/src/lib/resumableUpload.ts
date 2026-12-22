@@ -448,6 +448,8 @@ type TransferResult = { kind: 'sent'; digest: string; receipt: ResumableUploadRe
 const INTERRUPTED = 'Upload connection is interrupted. Resume to continue from the saved position.';
 /** How long a split upload waits for the server's part window, or for its parts to be stored. */
 const SPLIT_STALL_MS = 15 * 60 * 1000;
+/** How long chunks may wait while the account's other uploads use its share. */
+const USER_BUSY_MS = 15 * 60 * 1000;
 
 async function transfer(initial: ResumableUploadReceipt, context: TransferContext): Promise<TransferResult> {
   const { file, signal, checkActive, options } = context;
@@ -474,6 +476,7 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
   let retry: Piece[] = [];
   const inflight = new Map<Piece, { promise: Promise<[Piece, ChunkOutcome]>; loaded: number }>();
   let failures = 0;
+  let lastProgress = Date.now();
   let refreshes = 0;
 
   const report = () => {
@@ -603,6 +606,7 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
         windowEnd = windowEndOf(payload);
         controller.onSuccess(piece.end - piece.start, outcome.seconds);
         failures = 0;
+        lastProgress = Date.now();
         refreshes = 0;
         piece.data = null;
         report();
@@ -625,8 +629,10 @@ async function transfer(initial: ResumableUploadReceipt, context: TransferContex
         (typeof status === 'number' && status >= 500 && status !== 507) ||
         code === 'range_in_flight';
       if (retryable) {
-        failures++;
-        if (failures > MAX_CONSECUTIVE_FAILURES) throw new Error(INTERRUPTED);
+        // Other uploads of this account are using its share: wait for a turn.
+        if (code === 'too_many_user_chunks') {
+          if (Date.now() - lastProgress > USER_BUSY_MS) throw new Error(INTERRUPTED);
+        } else if (++failures > MAX_CONSECUTIVE_FAILURES) throw new Error(INTERRUPTED);
         controller.onFailure({ retryAfter: outcome.retryAfter, timeout: status === 'timeout' });
         if (backoffScale !== 1) controller.backoffUntil = performance.now() / 1000 + controller.delay() * backoffScale;
         retry.unshift(piece);

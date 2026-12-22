@@ -5,11 +5,11 @@ Every stage follows the [Evaluation Philosophy](../evaluation/PHILOSOPHY.md).
 
 | Stage | What | Status | Plan |
 |---|---|---|---|
-| 0 | Clean house: commit work, sync to `telestore-server` via PR, live instance, baseline timings | Commits done; sync PR pending; live instance + timings pending | Codex instructions in chat |
-| **E** | **Evaluation foundation:** invariant ledger, TLA+ in CI, Hypothesis/fast-check, fake Telegram, crashpoints, SDK replay, ledger check. Retrofit onto Stage 1 | Not started | [01](../evaluation/PHILOSOPHY.md) §9 |
-| 1 | Fast uploads: no hash pre-pass, adaptive parallel chunks, resume after refresh, dedup, folder upload, progress panel | Being built on branch `feat/stage1-fast-uploads` | — |
+| 0 | Clean house: commit work, sync to `telestore-server` via PR, live instance, baseline timings | Commits and sync PR done; live instance + timings pending | Codex instructions in chat |
+| **E** | **Evaluation foundation:** invariant ledger, TLA+ in CI, Hypothesis/fast-check, fake Telegram, crashpoints, SDK replay, ledger check. Retrofit onto Stages 1 and 2 | Built locally; first GitHub nightly run pending | [01](../evaluation/PHILOSOPHY.md) §9 |
+| 1 | Fast uploads: no hash pre-pass, adaptive parallel chunks, resume after refresh, dedup, folder upload, progress panel | Built locally; dedup check off by default | — |
 | 7a | Control Center, health basics (`/metrics`, probes, queue depth, disk), **pulled forward** so Stage 2 rollout can be watched | Not started | [03](CONTROL-CENTER.md) A2 |
-| 2 | Big files: split into parts, pipeline, seeking, per-part lifecycle | Planned | [02](STAGE-2-BIG-FILES.md) |
+| 2 | Big files: split into parts, pipeline, seeking, per-part lifecycle | Built locally, `split_uploads` off by default; live Telegram drills and rollout pending | [02](STAGE-2-BIG-FILES.md) |
 | 3 | Trust: encryption, off-Telegram backup (S3/R2/B2), data export, ToS/privacy, abuse reports, rate limits | Planned | — |
 | 4 | OneDrive feel: previews (PDF, video, audio, text, 3D), thumbnails, WebDAV mount, PWA, version history, better sharing | Planned | — |
 | 5 | Developers: OpenAPI, JS/TS SDK, direct-upload links, webhooks, one-command self-host, async Python SDK | Planned | — |

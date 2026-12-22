@@ -225,9 +225,9 @@ Every bug, counterexample and accepted assumption found in this run.
 |---|---|---|---|---|
 | **F-2** | Two concurrent finalize calls that both saw a checksum mismatch each reset the receipt. The second reset landed after the client had started a new round, wiping fresh progress and a live reservation, so two requests could write the same bytes at once (`INV-CHK-003`). Never accepted wrong bytes: the digest still rejects them. | Medium: lost progress and a broken concurrency rule under a rare race; no data corruption reached a job | L2, TLC on `Chunks.tla` (19-state counterexample), then reproduced against the real code by `tests/files/test_eval_chunk_regressions.py` (fails before the fix) | **Fixed** in `94c26ca`; `ChunksF2.cfg` keeps the old design as a regression model |
 | **F-1** | The reservation lease (default 120 s) must outlive the chunk write. If a writer stalls past its lease, a second request can reserve and record the same bytes, and the stale writer can then overwrite them. | Low (accepted): finalize's sha256 rejects the result and the client resends; at most one job; the right job linked (`ChunksF1Safe.cfg`, proven for the model) | L2, TLC (`ChunksF1.cfg`, 8 states); pinned in the real code by `test_a_stale_writer_is_caught_by_the_finalize_digest` | Accepted design assumption, written into `INV-CHK-003`'s note |
-| **F-3** | A crash after the staged copy is written but before its job row commits leaves a staged file nothing references. The retry stages a new copy and succeeds. | Low: disk space only | L5, crashpoint `staging_written_before_job` | Detected by the `staging_orphans` monitor; automatic cleanup is in `BACKLOG.md` |
+| **F-3** | A crash after the staged copy is written but before its job row commits leaves a staged file nothing references. The retry stages a new copy and succeeds. | Low: disk space only | L5, crashpoint `staging_written_before_job` | **Fixed** 2026-12-22: `core.tasks.cleanup_abandoned_staging` removes copies that still carry their write marker (`tests/core/test_abandoned_staging.py`) |
 | **D-1** | Three non-standard `Retry-After` values parse differently in the SDK and the browser: `0x10` (browser 16, SDK none), `1_000` (SDK 300, browser none), `٣` (Arabic-Indic 3: SDK 3, browser none). | None in practice: none is a valid RFC 9110 delay and TeleStore's server sends plain integers | L4, the INV-ADP-002 differential fixture | Accepted; pinned in `adaptiveDifferential.test.ts`, so any new difference fails |
-| **S-1** | Un-sharing a file does not bump `share_version`. If the owner later shares again with the **same absolute `expires_at`**, a link issued before the revocation works again (`INV-SHR-001`). | Medium (security): a revoked link comes back to life; needs the owner to re-share with the identical expiry and the holder to still have the old link | L4/L3 adversarial seed-rule test `tests/evaluation/test_seed_rules.py` (kept as a strict `xfail`, so it fails loudly once fixed) | **Not fixed** (sharing is outside Stage 1; product change left to the owner). Backlogged in `BACKLOG.md` |
+| **S-1** | Un-sharing a file does not bump `share_version`. If the owner later shares again with the **same absolute `expires_at`**, a link issued before the revocation works again (`INV-SHR-001`). | Medium (security): a revoked link comes back to life; needs the owner to re-share with the identical expiry and the holder to still have the old link | L4/L3 adversarial seed-rule test `tests/evaluation/test_seed_rules.py` (kept as a strict `xfail`, so it fails loudly once fixed) | **Fixed** 2026-12-22: any change to a public share raises `share_version` under a row lock; the `xfail` is gone and `specs/sharing/LinksS1.cfg` keeps the old design as a regression model |
 | L-1, L-2 | Liveness needs two stated conditions: a write eventually succeeds (disk eventually has room), and a lease outlives write and commit. Without them TLC shows uploads that never finish. A client that keeps resending overlapping chunks can also starve its own upload. | Not bugs: the conditions progress depends on | L2, TLC on `ChunksLiveness.cfg` | Written into the liveness model and `INV-CHK-008` |
 | M-1 | The first model compared row snapshots instead of a version counter and found an ABA counterexample the real code cannot have (`range_version` only increases). | Modelling error | L2 | Model corrected; kept in `specs/README.md` as a lesson |
 
@@ -281,3 +281,129 @@ for this log (none affects product code; all fixed on this branch):
 the full suites as in the table above. Still pending for the first nightly run:
 mutmut on `files/parallel_chunks.py` and `adaptive.py`, and the chunk state
 machine at the `nightly` Hypothesis profile.
+
+---
+
+## Run 2: Stage 2 (big files split into parts)
+
+| | |
+|---|---|
+| Date | 2026-12-22 |
+| Branch | `fix/eval-gaps`, on top of the merge of Stage 2 and Stage E (`79e9c89`) |
+| Machine | the same laptop as Run 1, shared with other jobs; TLC with 2 workers and a 3 GB heap |
+
+After the merge the ledger checker reported 10 errors and 9 warnings, one Stage 1 test
+failed because it knew nothing of Stage 2's crashpoints, and most of the Stage 2 models
+had never run to completion. This run fixes that.
+
+### L1: the ledger
+
+```
+ID           Tier Status   Design   Tests  Monitor                              Layers
+--------------------------------------------------------------------------------------
+INV-PRT-001  A    active   1            5  ready_files_have_all_parts           L2,L3,L4,L5,L9
+INV-PRT-002  A    active   2            6  part_ranges_tile_file                L2,L4,L5,L9
+INV-PRT-003  A    active   1            5  stored_parts_have_hash_and_location  L2,L3,L4,L5,L9
+INV-PRT-004  A    active   1            7  orphan_part_messages                 L2,L3,L4,L5,L9
+INV-PRT-005  A    active   1            3  part_ranges_tile_file                L2,L4,L5,L9
+INV-PRT-006  A    active   1            7  uploads_within_window                L2,L3,L4,L9
+INV-PRT-007  A    active   1            5  stale_part_staging                   L2,L3,L4,L5,L9
+INV-PRT-008  A    active   1            3  single_part_mirrors_file             L2,L3,L4,L9
+INV-PRT-009  A    active   1            4  stalled_split_uploads                L2,L3,L4,L5,L9
+
+31 rules (31 active, 0 planned, 0 retired); 105 tagged tests
+
+Layer coverage of active rules (% of rules with at least one check in that layer):
+  Tier  Rules     L2     L3     L4     L5     L6     L9
+  A        24    71%    46%    71%    83%     8%    83%
+  B         7    29%    57%    71%    29%     0%    14%
+  C         0      -      -      -      -      -      -
+
+OK
+```
+
+INV-UPL-003 stays `planned` on purpose: Stage 2's model covers split uploads
+(INV-PRT-001), not the single-message job path that rule describes.
+
+### L2: TLC on the final `Parts.tla`
+
+| Config | Model | Result | Generated | Distinct | Depth | Time |
+|---|---|---|---:|---:|---:|---:|
+| `PartRanges.cfg` | sizes 1..12, part sizes 1..5, every range (constant-level) | pass | 2 | 1 | 1 | 16 s |
+| `Parts_Chunks.cfg` | 3 parts x 2 chunks in any order, W=1, one corrupt chunk, no faults; unreduced | pass | 13,424 | 5,431 | 38 | 21 s |
+| `Parts_Small.cfg` | 2 parts, W=1, crash + failure, hostile leases; reduced; ablation baseline | pass | 130,055 | 21,952 | 36 | 71 s |
+| `Parts_SmallFull.cfg` | the same, **unreduced** (nightly) | pass | 5,295,096 | 950,338 | 47 | 413 s |
+| `Parts_NoLeaseCheck.cfg` | `Parts_Small` with the lease check in `CommitPart` removed; must pass | pass | 34,212 | 6,381 | 34 | 44 s |
+| `Parts_W2Faults.cfg` | 2 parts, **W=2**, crash + failure, hostile leases; reduced | pass | 852,455 | 123,885 | 38 | 307 s |
+| `Parts_CorruptDedup.cfg` | 2 parts, W=1, crash + failure, corrupt chunk, dedup-linked file, hostile leases; reduced | pass | 632,043 | 99,764 | 45 | 170 s |
+| `Parts_W1.cfg` | 3 parts, W=1, crash + failure, hostile leases; reduced (nightly) | pass | 656,340 | 99,604 | 47 | 154 s |
+| `Parts_W2.cfg` | 3 parts, **W=2**, crash, no failure, hostile leases; reduced (nightly) | pass | 1,821,362 | 281,194 | 47 | 316 s |
+| `Parts_W2All.cfg` | 3 parts, **W=2, crash + failure**, hostile leases; reduced (nightly) | pass | 5,073,555 | 682,274 | 47 | 910 s |
+| `Parts_Live.cfg` | liveness: 2 parts, W=1, crash + failure, corrupt chunk | pass | 1,980 | 635 | 19 | 18 s |
+| `Parts_LiveW2.cfg` | liveness: 3 parts, W=2, crash + failure, corrupt chunk | pass | 80,601 | 19,042 | 26 | 123 s |
+
+**All of them ran to completion with no error**, among them everything the 2026-12-20 runs
+left open: W=2, dedup with a corrupt chunk, liveness, and the combination of 3 parts, W=2,
+a crash and a Telegram failure, which had no config before. No bound was tightened. The
+models became tractable through a state reduction (stale values removed, plus the
+`SafetyView` argued in `Parts.tla`). Evidence that it hides nothing:
+
+- `Parts_SmallFull.cfg` has 950,338 states. Printing the view of each gives 21,952
+  distinct views: exactly the number of states `Parts_Small.cfg` explores.
+- The same comparison for 2 parts, W = 2, a corrupt chunk, dedup, one crash, no failure
+  and 2 messages: 1,429,417 unreduced states, 68,610 distinct views, and 68,610 states in
+  the reduced run. (Printing the views, and this second model, were one-off runs.)
+
+Counterexamples: every guard the design relies on can be removed, and TLC then finds the
+bug with the reduction in place. These configs run on every push.
+
+| Config | Guard removed | Property that fails | Trace (states) |
+|---|---|---|---:|
+| `Parts_Bug_AdoptQueued.cfg` | recovery adopts a message queued for deletion | `NoReferencedMessageDeleted` | 12 |
+| `Parts_Bug_TrustQueue.cfg` | the deleter skips its reference re-check | `NoReferencedMessageDeleted` | 12 |
+| `Parts_Bug_EarlyDrop.cfg` | staging dropped before the part is hashed | `CrashSafeStates` | 7 |
+| `Parts_Bug_NoWindow.cfg` | chunks accepted beyond the window | `WindowBound` | 3 |
+| `Parts_Bug_RewriteStaged.cfg` | a wrong chunk may overwrite a staged part | `StoredPartMatchesHash` | 7 |
+| `Parts_Bug_SkipFileHash.cfg` | finalize ignores the whole-file sha256 | `ReadyImpliesComplete` | 16 |
+| `Parts_Bug_NoRecovery.cfg` | expired transfers are never recovered (liveness) | `UploadsComplete` | 8 |
+
+`RewriteStaged`, `SkipFileHash` and `NoRecovery` are new; the others replace the by-hand
+ablations of 2026-12-20. No new design bug was found.
+
+### L5: crash everywhere, across stages
+
+23 crashpoints are registered: 8 in `files/views.py`, 15 in `files/parts/pipeline.py`. A fault
+test now declares the points it dies at and fails if it did not really crash there;
+`tests/evaluation/test_crashpoint_coverage.py` compares the `crashpoint()` calls in the source,
+the registry and those declarations. Result: 23 of 23 exercised. Removing one declaration
+makes it fail, naming the point.
+
+### L7: mutation testing
+
+`files/parts/` (all modules but the Telegram transport) is now in mutmut's configuration, one
+nightly job per group. **Those jobs have not run yet, so there is no mutmut score.**
+A local sample with `tools/ast_mutation_sample.py` was started but its results were not
+recorded before the session ended, so no Stage 2 mutation number is claimed here.
+
+### L9: production monitors
+
+One registry for all stages: 16 monitors (8 in `core/invariant_monitors.py`, 8 in
+`files/invariant_monitors.py`), one runner, one alert per failing monitor
+(`invariant_violation.<name>`). Celery beat runs them all every 15 minutes
+(`check-invariants`); before, only the Stage 2 ones were scheduled. Not deployed yet, so
+still nothing *observed*.
+
+### Findings
+
+| ID | What | Severity | Found by | Status |
+|---|---|---|---|---|
+| **F-4** | A split upload stays `finalizing`, without a job, while its parts are sent to Telegram. The Stage 1 monitor `finalizing_receipts_not_stuck` read that as a crashed finalize after 30 minutes and would have raised a false critical alert on a healthy big upload once scheduled. | Medium (operations): false alarms; no data at risk | reviewing both stages' monitors as one set; test fails before the fix | **Fixed**: split receipts are left to `stalled_split_uploads` (6 h) |
+| **F-5** | The Python SDK kept the receipt of the parallel chunk response it *processed* last. If the older of two responses came last, a split upload failed with "stopped before every byte was sent" although the server had every byte. Single-message uploads recover by resuming, and the browser re-reads the receipt, so neither is affected. | Medium: a finished big upload reported as failed (a retry with the same key would find it); no data lost | an existing SDK test failed once under heavy machine load; then reproduced with a forced order | **Fixed** in `bc1f30d` with a deterministic test |
+
+### Honest limits of this run
+
+- Model sizes: at most 3 parts, 2 workers, W=2, one crash, one failure. 3 parts are not
+  combined with dedup or a corrupt chunk; liveness assumes a live worker keeps its lease.
+- The view comparison was run for two small configs, not for the largest ones; there the
+  reduction rests on the written argument.
+- The changed nightly workflow has not run on GitHub; its YAML was only parsed.

@@ -8,7 +8,7 @@ from django.db.models import Count, Sum, Q
 from django.db.models.functions import TruncDate
 from django.http import JsonResponse
 from django.utils import timezone
-from core.models import StoredFile, UploadJob, UploadAttempt, WorkerRegistration, OperationalAlert, BackupRun, RecoveryEvent
+from core.models import StoredFile, StoredFilePart, UploadJob, UploadAttempt, WorkerRegistration, OperationalAlert, BackupRun, RecoveryEvent
 from .models import AccountActivity, CollectionCoverage, PlatformEvent, RequestMinute, CommandReceipt, WorkerHeartbeat, StreamMinute
 
 
@@ -245,7 +245,7 @@ def audit(request):
     return JsonResponse({**meta(request), 'results': [{'id': e.pk, 'action': e.action,
         'actor_id': e.actor_id_value, 'file_id': e.file_id, 'created_at': e.created_at.isoformat()}
         for e in RecoveryEvent.objects.order_by('-created_at')[:50]],
-        'commands': [command_payload(command) for command in CommandReceipt.objects.order_by('-created_at')[:50]],
+        'commands': [command_payload(command) for command in CommandReceipt.objects.select_related('part').order_by('-created_at')[:50]],
         'scope': 'Recovery actions and owner upload-retry commands.'})
 
 
@@ -259,6 +259,20 @@ def failed_uploads(request):
         items.append({'id': job.pk, 'filename': job.original_filename, 'size_bytes': job.size_bytes,
             'phase': job.phase, 'state_version': job.state_version, 'reason_code': job.reason_code,
             'retry_available': blocker is None, 'retry_blocker': blocker, 'updated_at': job.updated_at.isoformat()})
+    return JsonResponse({**meta(request), 'results': items})
+
+
+@owner_read
+def parked_parts(request):
+    from files.parts.pipeline import upload_part_count
+    from .commands import parked_parts as parked, part_reason_code, part_retry_blocker, part_version
+    items = []
+    for part in parked().order_by('-updated_at')[:25]:
+        blocker = part_retry_blocker(part)
+        items.append({'id': part.pk, 'upload_id': str(part.upload_id), 'filename': part.upload.original_filename,
+            'part_number': part.index + 1, 'part_count': upload_part_count(part.upload), 'size_bytes': part.size,
+            'attempts': part.attempts, 'reason_code': part_reason_code(part), 'state_version': part_version(part),
+            'retry_available': blocker is None, 'retry_blocker': blocker, 'updated_at': part.updated_at.isoformat()})
     return JsonResponse({**meta(request), 'results': items})
 
 
@@ -287,7 +301,9 @@ def owner_command(fn):
 
 
 def command_payload(receipt):
-    return {'id': str(receipt.pk), 'action': 'retry_upload', 'job_id': receipt.job_id,
+    target = {'action': 'retry_upload', 'job_id': receipt.job_id} if receipt.part_id is None else {
+        'action': 'retry_part', 'job_id': None, 'part_id': receipt.part_id, 'part_number': receipt.part.index + 1}
+    return {'id': str(receipt.pk), **target,
         'expected_version': receipt.expected_version, 'reason': receipt.reason, 'status': receipt.status,
         'actor_id': receipt.actor_id, 'created_at': receipt.created_at.isoformat(),
         'executed_at': receipt.executed_at.isoformat() if receipt.executed_at else None,
@@ -312,8 +328,36 @@ def retry_preview(request, payload):
 
 
 @owner_command
+def part_retry_preview(request, payload):
+    from .commands import preview_part_retry, CommandConflict
+    reason = payload.get('reason', '')
+    part_id, version = payload.get('part_id'), payload.get('state_version')
+    if (type(part_id) is not int or type(version) is not int or not 0 < part_id < 2 ** 63 or not 0 < version < 2 ** 63
+            or not isinstance(reason, str) or not 5 <= len(reason.strip()) <= 200):
+        return JsonResponse({'error': 'Provide part_id, state_version and a reason of 5–200 characters.'}, status=400)
+    try:
+        receipt = preview_part_retry(request.user, part_id=part_id, expected_version=version, reason=reason.strip())
+    except StoredFilePart.DoesNotExist:
+        return JsonResponse({'error': 'Part not found.'}, status=404)
+    except CommandConflict as exc:
+        return JsonResponse({'error': str(exc), 'code': 'retry_not_eligible'}, status=409)
+    return JsonResponse({'command': command_payload(receipt), 'effect': 'Give this part a fresh set of attempts.'})
+
+
+@owner_command
 def retry_execute(request, payload):
-    from .commands import execute_retry, CommandConflict
+    from .commands import execute_retry
+    return run_command(request, payload, execute_retry, 'Upload')
+
+
+@owner_command
+def part_retry_execute(request, payload):
+    from .commands import execute_part_retry
+    return run_command(request, payload, execute_part_retry, 'Part')
+
+
+def run_command(request, payload, execute, subject):
+    from .commands import CommandConflict
     from core.upload_execution import StaleUploadState, InvalidUploadTransition
     receipt_id, key = payload.get('preview_id'), payload.get('idempotency_key')
     try:
@@ -325,13 +369,13 @@ def retry_execute(request, payload):
     except (ValueError, TypeError, AttributeError):
         return JsonResponse({'error': 'Valid preview_id and UUID idempotency_key are required.'}, status=400)
     try:
-        receipt = execute_retry(request.user, receipt_id=receipt_id, idempotency_key=key)
+        receipt = execute(request.user, receipt_id=receipt_id, idempotency_key=key)
     except CommandReceipt.DoesNotExist:
         return JsonResponse({'error': 'Preview not found.'}, status=404)
     except (CommandConflict, StaleUploadState, InvalidUploadTransition, IntegrityError) as exc:
         CommandReceipt.objects.filter(pk=receipt_id, actor=request.user, status='previewed').update(
             status='conflict', outcome_code='state_or_eligibility_changed')
-        message = str(exc) if isinstance(exc, CommandConflict) else 'Upload changed. Refresh and preview again.'
+        message = str(exc) if isinstance(exc, CommandConflict) else f'{subject} changed. Refresh and preview again.'
         return JsonResponse({'error': message, 'code': 'command_conflict'}, status=409)
     return JsonResponse({'command': command_payload(receipt)}, status=202)
 

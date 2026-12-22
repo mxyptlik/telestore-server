@@ -18,8 +18,8 @@ model is [specs/upload/Parts.tla](../../specs/upload/Parts.tla).
    - `python manage.py check_part_invariants` prints `OK` for every rule.
    - Downloads, range downloads and SDK uploads behave as before (the full test
      suite covers this; spot-check a few real files).
-   - Celery beat runs `sweep-split-uploads` and `check-part-invariants`
-     (they do nothing while no split upload exists).
+   - Celery beat runs `sweep-split-uploads` (does nothing while no split upload
+     exists) and `check-invariants` (every invariant monitor, every 15 minutes).
 3. Make sure the Telegram session worker consumes `TELEGRAM_SESSION_QUEUE`:
    `files.tasks.transfer_part_task` and `files.tasks.sweep_split_uploads` are
    routed there.
@@ -95,5 +95,5 @@ were retried.
 | Alert `invariant_violation.<check>` | A ledger rule failed against real data. | Treat as an incident: stop new split uploads (flag off), inspect with `check_part_invariants`, do not delete anything by hand. |
 | Alert `split_upload.checksum_mismatch` | Client bytes did not match the digest it sent. | Usually a client or proxy problem; the upload failed cleanly and its parts are deleted. |
 | Alert `split_upload.staging_corrupted` | Staged bytes changed on disk after verification. | Check the staging disk. |
-| `stalled_split_uploads` violations | A finalizing upload has not finished for 6 hours, or a part is parked. | Check the Telegram session worker; retry a parked part with `files.parts.pipeline.retry_parked_part(part_id)`. |
+| `stalled_split_uploads` violations | A finalizing upload has not finished for 6 hours, or a part is parked. | Check the Telegram session worker; retry a parked part from **Failed file parts** in the owner console. |
 | `orphan_part_messages` violations | Queued Telegram deletions are not draining. | Check the sweeper task and Telegram access. |

@@ -29,16 +29,71 @@ reached and crashed, so a test can also prove its scenario covers every point.
 """
 from __future__ import annotations
 
+import ast
+import functools
+import importlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Iterable
+from unittest.mock import patch
 
 from core import crashpoints
 
+ROOT = Path(__file__).resolve().parents[2]
+PRODUCTION_APPS = ('TeleStore', 'authentication', 'core', 'files', 'operations')
+
+
+def production_crashpoint_calls() -> dict[str, set[str]]:
+    """Every ``crashpoint('<name>')`` call in production code: {name: {module, ...}}."""
+    calls: dict[str, set[str]] = {}
+    for app in PRODUCTION_APPS:
+        for path in sorted((ROOT / app).rglob('*.py')):
+            text = path.read_text(encoding='utf-8')
+            if 'crashpoint(' not in text or path == ROOT / 'core' / 'crashpoints.py':
+                continue
+            module = '.'.join(path.relative_to(ROOT).with_suffix('').parts)
+            for node in ast.walk(ast.parse(text)):
+                if not isinstance(node, ast.Call):
+                    continue
+                if getattr(node.func, 'id', getattr(node.func, 'attr', None)) != 'crashpoint':
+                    continue
+                name = node.args[0]
+                assert isinstance(name, ast.Constant), f'{module}:{node.lineno}: crashpoint name must be a literal'
+                calls.setdefault(name.value, set()).add(module)
+    return calls
+
 
 def known_crashpoints() -> list[str]:
-    """Every crashpoint registered by imported production modules, sorted."""
-    import files.views  # noqa: F401 - registers the upload/receipt crashpoints
+    """Every registered crashpoint, after importing each production module that has one."""
+    for module in set().union(*production_crashpoint_calls().values()):
+        importlib.import_module(module)
     return sorted(crashpoints.KNOWN_CRASHPOINTS)
+
+
+def exercises_crashpoints(*points: str):
+    """Declare which crashpoints a fault test dies at, and hold it to that.
+
+    The test fails unless production code really raised ``SimulatedCrash`` at each
+    named point while it ran. ``tests/evaluation/test_crashpoint_coverage.py``
+    adds up these declarations over all stages.
+    """
+    def decorate(test):
+        @functools.wraps(test)
+        def wrapper(*args, **kwargs):
+            died_at: set[str] = set()
+
+            class RecordedCrash(crashpoints.SimulatedCrash):
+                def __init__(self, name):
+                    super().__init__(name)
+                    died_at.add(name)
+
+            with patch.object(crashpoints, 'SimulatedCrash', RecordedCrash):
+                result = test(*args, **kwargs)
+            assert set(points) <= died_at, f'never crashed at {sorted(set(points) - died_at)}'
+            return result
+        wrapper.crash_points = frozenset(points)
+        return wrapper
+    return decorate
 
 
 def crashpoints_matching(*prefixes: str) -> list[str]:

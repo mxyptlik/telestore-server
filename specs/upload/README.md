@@ -15,48 +15,80 @@ deleter's reference check) both lock the part row named by `PartOrphan.part`.
 
 ## Running
 
-From this directory (Java 11+ and `tla2tools.jar`):
+From the repository root (Java 11+ and `tla2tools.jar`, see `specs/README.md`):
 
 ```sh
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -config Parts_W1.cfg Parts.tla -workers auto
+python tools/run_tlc.py --workers 2 --heap 3g --only Parts_W2All.cfg
 ```
 
-| Config | Model | Result (2026-12-20 re-run, 3 workers) | Distinct states | Depth | Time |
-| --- | --- | --- | ---: | ---: | --- |
-| `PartRanges.cfg` | sizes ≤ 12, part sizes ≤ 5, every range (constant-level check) | No error | 1 | 1 | 15 s |
-| `Parts_Chunks.cfg` | 3 parts × 2 chunks in any order, W = 1, 1 worker, no faults, one corrupt chunk | No error | 5,691 | 38 | 14 s |
-| `Parts_Small.cfg` | 2 parts × 1 chunk, 2 workers, W = 1, 1 crash, 1 failure, ≤ 3 messages, hostile leases (the ablation baseline) | No error | 2,724,182 | 47 | 8 min 47 s |
-| `Parts_W1.cfg` | 3 parts × 1 chunk, 2 workers, W = 1, 1 crash, 1 Telegram failure, ≤ 4 messages, hostile lease expiry | **Not re-run.** Last complete run 2026-12-19 (No error, 79,582,896 distinct, depth 58, 1 h 51 min), possibly on a slightly earlier draft of `Parts.tla` | | | |
-| `Parts_W2Faults.cfg` | 2 parts × 1 chunk, 2 workers, **W = 2**, 1 crash, **1 failure**, ≤ 3 messages, hostile leases | **Incomplete, no error.** Stopped at 40,091,656 distinct states (221 M generated), BFS depth 34, 5.49 M states still queued, after ~3 h 10 min | ≥ 40,091,656 | ≥ 34 | stopped |
-| `Parts_W2.cfg` | 3 parts × 1 chunk, 2 workers, **W = 2**, 1 crash, **no failures**, ≤ 4 messages, hostile leases | **Not run** (wrap-up) | | | |
-| `Parts_CorruptDedup.cfg` | 2 parts, W = 1, corrupt chunk, dedup-linked second file, hostile leases | **Not completed.** A 2026-12-20 run (2 workers) reached 31.6 M distinct states, depth 38, 5.2 M queued, no error, then stalled when the machine slept and was stopped | ≥ 31,615,493 | ≥ 38 | stopped |
-| `Parts_Live.cfg` | liveness `UploadsComplete` under weak fairness: 2 parts, W = 1, 1 crash, 1 failure, corrupt chunk | **Not run** (wrap-up) | | | |
+Results below are from 2026-12-22 on a Core i7-6600U (2 cores, 4 threads, 8 GB)
+with 2 TLC workers, while other jobs were running. "Reduced" configs use
+`VIEW SafetyView` (next section). Every config in this table ran to completion on
+the current `Parts.tla`.
 
-Worker symmetry (`SYMMETRY WorkerSymmetry`) is used for safety runs only; it
-is unsound for liveness, so `Parts_Live.cfg` does not use it.
+| Config | Model | Result | Generated | Distinct | Depth | Time |
+|---|---|---|---:|---:|---:|---:|
+| `PartRanges.cfg` | sizes 1..12, part sizes 1..5, every range (constant-level) | pass | 2 | 1 | 1 | 16 s |
+| `Parts_Chunks.cfg` | 3 parts x 2 chunks in any order, W=1, one corrupt chunk, no faults; unreduced | pass | 13,424 | 5,431 | 38 | 21 s |
+| `Parts_Small.cfg` | 2 parts, W=1, crash + failure, hostile leases; reduced; ablation baseline | pass | 130,055 | 21,952 | 36 | 71 s |
+| `Parts_SmallFull.cfg` | the same, **unreduced** (nightly) | pass | 5,295,096 | 950,338 | 47 | 413 s |
+| `Parts_NoLeaseCheck.cfg` | `Parts_Small` with the lease check in `CommitPart` removed; must pass | pass | 34,212 | 6,381 | 34 | 44 s |
+| `Parts_W2Faults.cfg` | 2 parts, **W=2**, crash + failure, hostile leases; reduced | pass | 852,455 | 123,885 | 38 | 307 s |
+| `Parts_CorruptDedup.cfg` | 2 parts, W=1, crash + failure, corrupt chunk, dedup-linked file, hostile leases; reduced | pass | 632,043 | 99,764 | 45 | 170 s |
+| `Parts_W1.cfg` | 3 parts, W=1, crash + failure, hostile leases; reduced (nightly) | pass | 656,340 | 99,604 | 47 | 154 s |
+| `Parts_W2.cfg` | 3 parts, **W=2**, crash, no failure, hostile leases; reduced (nightly) | pass | 1,821,362 | 281,194 | 47 | 316 s |
+| `Parts_W2All.cfg` | 3 parts, **W=2, crash + failure**, hostile leases; reduced (nightly) | pass | 5,073,555 | 682,274 | 47 | 910 s |
+| `Parts_Live.cfg` | liveness: 2 parts, W=1, crash + failure, corrupt chunk | pass | 1,980 | 635 | 19 | 18 s |
+| `Parts_LiveW2.cfg` | liveness: 3 parts, W=2, crash + failure, corrupt chunk | pass | 80,601 | 19,042 | 26 | 123 s |
+
+`Parts_W2All.cfg` allows every behaviour of `Parts_W1` and `Parts_W2`. Those stay
+because `Parts_W1` checks the tighter window bound and both are faster and localise a
+failure. Liveness runs use neither symmetry
+nor the view (both are unsound there). They use `CONSTRAINT StillActive`: once an
+upload has ended, both halves of `UploadsComplete` hold for good, so a
+counterexample can never leave the constraint and cannot be cut off by it.
+
+### State reduction (why the numbers are so much smaller than before)
+
+The first version of these models did not finish: `Parts_W2Faults` was stopped at
+40 M distinct states, and W1 took 1 h 51 min for 79.6 M. Two changes fixed that. No
+bound was tightened and no action was removed.
+
+1. **No stale values.** A worker that goes idle forgets its part and message, and
+   the lease of a vanished worker becomes `DeadLease`. Nothing read those values.
+   This alone takes `Parts_Small` from 2,724,182 to 950,338 states, same depth (47).
+2. **`SafetyView`.** TLC merges states that differ only in arbitrary names (message
+   and worker ids) or in things that can no longer influence a guard, a kept
+   effect, or a property: messages nobody can use any more, chunk sets of an ended
+   upload, budgets with no worker left to spend them. The argument is written next to
+   the definition in `Parts.tla` (V1-V4). `Safety` is part of the view, so a violating
+   state is never merged with a good one.
+
+Evidence that the reduction loses nothing, beyond the argument:
+
+- `Parts_SmallFull.cfg` has 950,338 states. Printing the view of each gives 21,952
+  distinct views: exactly the number of states `Parts_Small.cfg` explores.
+- The same comparison for 2 parts, W = 2, a corrupt chunk, dedup, one crash, no failure
+  and 2 messages: 1,429,417 unreduced states, 68,610 distinct views, and 68,610 states in
+  the reduced run. (Printing the views, and this second model, were one-off runs.)
+- All seven ablations below fail with the view (or, for liveness, the constraint) in
+  place, on the expected property.
+
+If you change `Parts.tla`, re-check the V1-V4 argument for the new action, run the
+ablations, and run `Parts_SmallFull.cfg`.
 
 ### What is and is not model-checked (honest summary)
 
-Fully checked with no error: the range arithmetic, chunk order with a corrupt
-chunk, and the W = 1 window with a crash, a Telegram failure and hostile lease
-expiry (2 parts on 2026-12-20; 3 parts on 2026-12-19). **W = 2 is not yet
-fully checked in any configuration.** Breadth-first search explores every
-behaviour up to the depth it reaches, so the stopped runs show that no
-safety property is violated in any behaviour of at most 33 steps (W2Faults)
-or 37 steps (CorruptDedup); the full runs need longer than this session
-allowed on this machine (4 cores, 8 GB, shared with other work; the runs slow
-down sharply under memory pressure).
+Fully checked, no error: the range arithmetic; chunk order with a corrupt chunk; and
+all seven safety properties for 3 parts, W = 2, two workers, one crash **and** one
+Telegram failure under hostile lease expiry (also W = 1, and 2 parts with a corrupt
+chunk plus a dedup-linked file). Liveness holds for 2 parts with W = 1 and 3 parts
+with W = 2, for leases that expire only when their worker is dead.
 
-Why W = 2 is split into two configs: with W = 2 and a Telegram failure, the
-3-part model (the original `Parts_W2.cfg`) had 17.5 M distinct states and a
-growing queue after one hour at depth 26, and was judged not to finish in
-reasonable time here. So `Parts_W2.cfg` now drops failures (`MaxFailures = 0`)
-and keeps 3 parts, and `Parts_W2Faults.cfg` keeps the failure with 2 parts.
-Together they cover "W = 2 with 3 parts" and "W = 2 with a failure"; the
-combination of 3 parts, W = 2 and a failure is not covered by any config.
-These and W1, CorruptDedup and Live should run to completion in the nightly
-TLC job (a machine with more memory; `-Xmx` 8 GB or more and a disk-backed
-metadir).
+Not checked: more than one crash or failure, more than 2 workers, W > 2, more
+messages than each config allows, 3 parts combined with dedup or a corrupt chunk in
+the faulty safety models, and liveness under hostile leases (a live worker that
+always loses its lease can be starved; that is the stated assumption).
 
 ### Abstractions (stated honestly)
 
@@ -167,11 +199,24 @@ mutation score.
   leaving an unreferenced duplicate. Fix: `queue_duplicates` searches by token
   for every part sent more than once, at finalize and at clean-up.
 
-How the ablations were run: copy `Parts.tla` and apply the one-line change
-named above, then run it with `Parts_Small.cfg` (2 parts × 1 chunk, workers
-`{w1, w2}`, W = 1, 1 crash, 1 failure, ≤ 3 messages, no corruption or dedup,
-hostile leases, worker symmetry). The unmodified spec passes this config:
-2,724,182 distinct states, depth 47, 4 min 4 s.
+### Ablations are configs now
+
+Each guard can be removed with the `Bug` constant, and each removal has a config
+that must fail (they run on every push, a few seconds each):
+
+| Config | Guard removed | Property that fails | Trace (states) |
+|---|---|---|---:|
+| `Parts_Bug_AdoptQueued.cfg` | recovery adopts a message queued for deletion | `NoReferencedMessageDeleted` | 12 |
+| `Parts_Bug_TrustQueue.cfg` | the deleter skips its reference re-check | `NoReferencedMessageDeleted` | 12 |
+| `Parts_Bug_EarlyDrop.cfg` | staging dropped before the part is hashed | `CrashSafeStates` | 7 |
+| `Parts_Bug_NoWindow.cfg` | chunks accepted beyond the window | `WindowBound` | 3 |
+| `Parts_Bug_RewriteStaged.cfg` | a wrong chunk may overwrite a staged part | `StoredPartMatchesHash` | 7 |
+| `Parts_Bug_SkipFileHash.cfg` | finalize ignores the whole-file sha256 | `ReadyImpliesComplete` | 16 |
+| `Parts_Bug_NoRecovery.cfg` | expired transfers are never recovered (liveness) | `UploadsComplete` | 8 |
+
+`no_lease_check` is the one ablation that must pass (`Parts_NoLeaseCheck.cfg`,
+6,381 distinct states, depth 34; section 5). The state counts quoted in sections 1-5 are
+from the original by-hand runs on the unreduced draft; the traces tell the same story.
 
 ## Delete-path audit (INV-PRT-004)
 
@@ -228,3 +273,6 @@ an operator command that points a replica at a message id the operator names.
   depth 34, 5,486,340 queued. `Parts_CorruptDedup.cfg` (2 workers) stopped
   without error at 31,615,493 distinct, depth 38. `Parts_W2`, `Parts_Live`
   and `Parts_W1` were not run in this session.
+- 2026-12-22: state reduction added; every config completed on the final `Parts.tla`
+  (table at the top). The partial 2026-12-20 numbers above describe the unreduced
+  model and are kept as history.

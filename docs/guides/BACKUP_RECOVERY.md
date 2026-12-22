@@ -175,6 +175,10 @@ soon as Telegram returns it. If the response is lost, status becomes `uncertain`
 automatic retry must not send another copy. Known IDs are verified on later runs.
 Operator reconciliation requires locating and verifying the actual message.
 
+A purge that stops halfway leaves the file in the trash. Its last delete request may
+still take effect, so restoring that file is refused for 10 minutes after the purge
+stopped (`purge_interrupted` in the audit trail). Purging again is always allowed.
+
 After stopping the worker that owned an interrupted operation:
 
 ```bash

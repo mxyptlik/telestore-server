@@ -143,6 +143,15 @@ describe('Browser resumable upload', () => {
     expect(Object.keys(localStorage).filter(key => key.startsWith(RESUME_KEY_PREFIX))).toHaveLength(2);
   });
 
+  it('waits its turn while the account\'s other uploads fill the server cap', async () => {
+    server.chunkFailures = Array.from({ length: 30 }, () => ({
+      status: 429, headers: { 'Retry-After': '0' }, body: { code: 'too_many_user_chunks' },
+    }));
+    const content = bytes(4096);
+    await expect(uploadResumableFileWithProgress(makeFile(content))).resolves.toMatchObject({ status: 'pending' });
+    expect(last(server.completions).sha256).toBe(await sha256(content));
+  });
+
   it('stops on a permanent chunk rejection and retains its receipt', async () => {
     server.chunkFailures = [{ status: 413, body: { error: 'Chunk exceeds declared upload size' } }];
     await expect(uploadResumableFileWithProgress(makeFile(bytes(500)))).rejects.toMatchObject({ status: 413 });
@@ -174,6 +183,65 @@ describe('Browser resumable upload', () => {
     expect(result).toMatchObject({ status: 'pending', task_id: 'task-101', upload_id: 101 });
     expect(server.completions).toHaveLength(1);
     expect(localStorage.length).toBe(0);
+  });
+
+  // Restored after the Stage 1 rewrite dropped them: each protects against a
+  // duplicate upload or a lost receipt.
+  it('keeps the saved receipt when the session has expired instead of creating another upload', async () => {
+    const file = makeFile(bytes(1500));
+    server.chunkFailures = [{ status: 400 }];
+    await expect(uploadResumableFileWithProgress(file)).rejects.toMatchObject({ status: 400 });
+    const sent = server.patches.length;
+    server.fetch.mockResolvedValueOnce(server.json({ error: 'Sign in' }, 401));
+    await expect(uploadResumableFileWithProgress(file)).rejects.toMatchObject({ status: 401 });
+    expect(server.created).toHaveLength(1);
+    expect(server.patches).toHaveLength(sent);
+    expect(savedResumeRecords('owner@example.test')).toHaveLength(1);
+  });
+
+  it('retries the same finalizing receipt after an interrupted completion without resending bytes', async () => {
+    const file = makeFile(bytes(1500));
+    server.completeFailures = [{ status: 'network' }];
+    const original = server.fetch.getMockImplementation()!;
+    server.fetch.mockImplementation(async (input, init) => {
+      const response = original(input, init);
+      if (String(input).endsWith('/complete/') && server.completions.length === 1) server.receipts.get('receipt-1')!.status = 'finalizing';
+      return response;
+    });
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('Unable to confirm completion');
+    const sent = server.patches.length;
+    await expect(uploadResumableFileWithProgress(file)).resolves.toMatchObject({ status: 'pending', upload_id: 101 });
+    expect(server.completions.map(item => item.id)).toEqual(['receipt-1', 'receipt-1']);
+    expect(server.created).toHaveLength(1);
+    expect(server.patches).toHaveLength(sent);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('reports a full disk and completes the same receipt when the user retries', async () => {
+    const file = makeFile(bytes(1500));
+    server.completeFailures = [{ status: 507, body: { error: 'Temporary upload storage is full. Retry later.' } }];
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('Temporary upload storage is full');
+    const sent = server.patches.length;
+    await expect(uploadResumableFileWithProgress(file)).resolves.toMatchObject({ status: 'pending', upload_id: 101 });
+    expect(server.created).toHaveLength(1);
+    expect(server.patches).toHaveLength(sent);
+  });
+
+  it('does not start another upload when a completion was ambiguous and the receipt has expired', async () => {
+    const file = makeFile(bytes(1500));
+    server.completeFailures = [{ status: 'network' }];
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('Unable to confirm completion');
+    server.fetch.mockResolvedValueOnce(server.json({ error: 'expired' }, 410));
+    await expect(uploadResumableFileWithProgress(file)).rejects.toThrow('may have completed');
+    expect(server.created).toHaveLength(1);
+  });
+
+  it('turns a repeated completion, which returns the receipt, into a pending job', async () => {
+    server.completeFailures = [{
+      status: 202,
+      body: { upload_id: 'receipt-1', status: 'completed', offset: 1500, size_bytes: 1500, chunk_max_bytes: 1024, job_id: 9, task_id: 'task-9' },
+    }];
+    await expect(uploadResumableFileWithProgress(makeFile(bytes(1500)))).resolves.toMatchObject({ status: 'pending', upload_id: 9, task_id: 'task-9' });
   });
 
   it('reports a checksum mismatch and lets the same receipt be resent', async () => {

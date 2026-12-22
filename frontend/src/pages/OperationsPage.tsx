@@ -7,6 +7,7 @@ import { formatBytes } from '../lib/format';
 import OwnerBackupPanel from './OwnerBackupPanel';
 import './operations.css';
 import OwnerRetryPanel from './OwnerRetryPanel';
+import OwnerPartRetryPanel from './OwnerPartRetryPanel';
 
 function displayMetric(metric?: OpsMetric) {
   if (!metric || metric.value === null) return '—';
@@ -138,6 +139,7 @@ export default function OperationsPage() {
       </section>
       <OwnerBackupPanel />
       <OwnerRetryPanel refreshToken={refresh} onQueued={() => setRefresh((value) => value + 1)} />
+      <OwnerPartRetryPanel refreshToken={refresh} onQueued={() => setRefresh((value) => value + 1)} />
       <footer className="owner-coverage">Collection began {date(overview?.coverage_start ?? null)}. Live broker/provider probes and client-received egress are not collected yet.</footer>
     </>}
   </div></DashboardLayout>;

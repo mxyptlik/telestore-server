@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from core.models import ResumableUpload, StoredFilePart
 from files import parallel_chunks
+from files.upload_slots import chunk_slots
 
 from . import config, pipeline
 
@@ -117,10 +118,14 @@ def receipt_request(request, receipts, upload, api_key=None):
         offset = int(request.headers.get('Upload-Offset', ''))
     except ValueError:
         return JsonResponse({'error': 'Upload-Offset header is required', 'status': 'error'}, status=400)
-    chunk = request.read(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES + 1)
-    if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
-        return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
-    return upload_chunk(receipts, upload, offset, chunk)
+    from files.views import user_chunks_busy
+    with chunk_slots.hold(upload.user_id, settings.UPLOAD_USER_MAX_PARALLEL_CHUNKS) as admitted:
+        if not admitted:
+            return user_chunks_busy(upload)
+        chunk = request.read(settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES + 1)
+        if not chunk or len(chunk) > settings.UPLOAD_RESUMABLE_CHUNK_MAX_BYTES:
+            return JsonResponse({'error': 'Invalid or oversized upload chunk', 'status': 'error'}, status=400)
+        return upload_chunk(receipts, upload, offset, chunk)
 
 
 def upload_chunk(receipts, upload, start, chunk):

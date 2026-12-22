@@ -7,7 +7,7 @@ from django.test import TestCase
 from hypothesis import HealthCheck, given, settings as hsettings, strategies as st
 
 from core.models import StoredFile, StoredFilePart
-from files.parts.layout import LayoutError, check_tiling, part_layout, plan_range
+from files.parts.layout import check_tiling, LayoutError, part_count, part_layout, parts_touched, plan_range
 from files.parts.reads import MultiPartStream, stream_range
 from tests.files.parts_support import FakeTelegram, SplitFixture
 
@@ -82,6 +82,23 @@ def test_gaps_and_overlaps_are_rejected():
 
 
 @pytest.mark.invariant('INV-PRT-005')
+@pytest.mark.invariant('INV-PRT-002')
+def test_layout_edges_and_the_parts_a_chunk_touches():
+    """Survivors of the 2026-12-22 mutation sample: empty files, bad part sizes, chunk placement."""
+    with pytest.raises(ValueError):
+        part_count(10, 0)
+    assert (part_count(0, 64), part_count(1, 64), part_count(64, 64), part_count(65, 64)) == (1, 1, 1, 2)
+    touched = {span: list(parts_touched(*span, 64)) for span in ((0, 64), (63, 65), (64, 128), (0, 129), (5, 5))}
+    assert touched == {(0, 64): [0], (63, 65): [0, 1], (64, 128): [1], (0, 129): [0, 1, 2], (5, 5): []}
+    layout = part_layout(9, 4)
+    for start, end in ((-1, 2), (3, 2)):
+        with pytest.raises(ValueError, match='invalid range'):
+            plan_range(layout, start, end)
+    for start, end in ((0, 9), (9, 12)):  # partly and wholly past the end
+        with pytest.raises(LayoutError):
+            plan_range(layout, start, end)
+
+
 class MultiPartDownloadTests(SplitFixture, TestCase):
     def setUp(self):
         super().setUp()

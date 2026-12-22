@@ -128,6 +128,23 @@
   status: active
   escapes: []
 
+- id: INV-CHK-009
+  rule: >-
+    In one web process, at most UPLOAD_USER_MAX_PARALLEL_CHUNKS parallel or
+    split chunk requests of one user are admitted at a time, across all their
+    uploads. A refused request gets 429 with Retry-After before its body is
+    read and changes nothing; sequential chunks count but are never refused.
+  area: uploads
+  tier: B
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: null
+  added: "Stage 1 follow-up, 2026-12-22"
+  status: active
+  escapes: []
+  note: >-
+    A lock-protected counter in one process (files/upload_slots.py).
+
 - id: INV-ADP-001
   rule: >-
     The adaptive controller keeps concurrency within

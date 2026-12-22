@@ -137,12 +137,15 @@ endpoint('backup_status', 'GET', '/files/backup/status/{run_id}/', 'backups.read
 for route, path, code in [
     ('ops_overview', 'analytics/overview', 'platform.analytics'), ('ops_timeseries', 'analytics/timeseries', 'platform.analytics'),
     ('ops_users', 'users', 'platform.users'), ('ops_uploads', 'uploads/summary', 'platform.uploads'),
-    ('ops_failed_uploads', 'uploads/failed', 'platform.uploads'), ('ops_downloads', 'downloads/summary', 'platform.downloads'),
+    ('ops_failed_uploads', 'uploads/failed', 'platform.uploads'),
+    ('ops_parked_parts', 'uploads/parked-parts', 'platform.uploads'), ('ops_downloads', 'downloads/summary', 'platform.downloads'),
     ('ops_services', 'services', 'platform.services'), ('ops_incidents', 'incidents', 'platform.incidents'),
     ('ops_audit', 'audit', 'platform.audit'), ('ops_command_status', 'commands/{receipt_id}', 'platform.retry')]:
     endpoint(route, 'GET', f'/api/v1/ops/{path}/', code, scope='platform')
 for route, action in [('ops_retry_preview', 'preview'), ('ops_retry_execute', 'execute')]:
     endpoint(route, 'POST', f'/api/v1/ops/commands/retry/{action}/', 'platform.retry', scope='platform_confirmed_failure')
+for route, action in [('ops_part_retry_preview', 'preview'), ('ops_part_retry_execute', 'execute')]:
+    endpoint(route, 'POST', f'/api/v1/ops/commands/retry-part/{action}/', 'platform.retry', scope='platform_parked_part')
 
 ROUTE_RULES = {}
 for item in ENDPOINTS:

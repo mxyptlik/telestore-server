@@ -88,7 +88,8 @@
   area: deletion
   tier: A
   design:
-    - planned:docs/evaluation/BACKLOG.md
+    - specs/deletion/Lifecycle.tla#NeededMessageNeverDeleted
+    - specs/deletion/Lifecycle.tla#PurgedOnlyAfterDeadline
   monitor: no_purge_before_recovery_deadline
   added: "seed (verified Stage E, 2026-12)"
   status: active
@@ -97,7 +98,9 @@
     The philosophy wording ("never deleted while any file references it")
     assumes messages can be shared. Today no code path makes two StoredFile
     rows share a message (dedup only reports a duplicate), but there is no
-    database constraint either. Stage 2 dedup must model sharing in TLA+.
+    database constraint either. The model covers two files sharing one message.
+    Assumption: Telegram carries out a timed-out delete within 10 minutes or
+    never (recovery.PURGE_SETTLE, finding D-2).
 
 - id: INV-DEL-002
   rule: >-
@@ -106,12 +109,15 @@
   area: deletion
   tier: A
   design:
-    - planned:docs/evaluation/BACKLOG.md
+    - specs/deletion/Lifecycle.tla#RestorableUntilDeadline
   monitor: trashed_files_have_recovery_deadline
   added: "seed (verified Stage E, 2026-12)"
   status: active
   escapes: []
-  note: The window is configurable; 60 days is the default, not a constant.
+  note: >-
+    The window is configurable; 60 days is the default, not a constant. The
+    model shows the bytes are kept. If a worker dies while it holds the file's
+    operation lock, the restore itself waits until an operator unlocks the file.
 
 - id: INV-ACC-001
   rule: >-
@@ -133,11 +139,17 @@
   area: sharing
   tier: A
   design:
-    - planned:docs/evaluation/BACKLOG.md
+    - specs/sharing/Links.tla#RevokedLinkServesNothing
+    - specs/sharing/Links.tla#ExpiredLinkServesNothing
+    - specs/sharing/Links.tla#NotSharedServesNothing
   monitor: planned:docs/evaluation/BACKLOG.md
   added: "seed (verified Stage E, 2026-12)"
   status: active
   escapes: []
+  note: >-
+    Every change to a public share raises share_version (S-1, fixed 2026-12-22).
+    A share without an expiry has no token: sharing the file
+    without an expiry again reopens the same plain URL.
 
 - id: INV-CMP-001
   rule: >-
@@ -170,7 +182,7 @@
 
 - id: INV-OPS-001
   rule: >-
-    Every owner-console command (today: upload retry) records a durable
+    Every owner-console command (today: upload and part retry) records a durable
     CommandReceipt with actor, reason and expected state version before it
     takes effect, and executes at most once per idempotency key.
   area: operations

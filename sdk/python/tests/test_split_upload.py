@@ -1,5 +1,6 @@
 """Split uploads (Stage 2): the window scheduler and the client against a fake server."""
 import json
+import threading
 from hashlib import sha256
 from uuid import uuid4
 
@@ -159,6 +160,28 @@ def test_split_upload_respects_the_window_and_waits_for_the_ready_file(monkeypat
 
 
 @responses.activate
+def test_replies_arriving_out_of_order_do_not_end_the_upload_early(monkeypatch):
+    # Two chunks in flight: the reply handled last can describe the older state.
+    monkeypatch.setattr('telestore.client.time.sleep', lambda seconds: None)
+    data = bytes(range(64))
+    server = SplitServer(data, part=16, window=4).install()
+    receipt, patch, late = server.receipt, server.patch, []
+
+    def reordered(request):
+        before = receipt()
+        status, headers, body = patch(request)
+        if server.merged() == [[0, len(data)]] and not late:
+            late.append(True)
+            body = json.dumps(before)
+        return status, headers, body
+    responses.remove(responses.PATCH, server.url)
+    responses.add_callback(responses.PATCH, server.url, callback=reordered)
+    result = client().upload_resumable_async(data, idempotency_key=str(uuid4()), split=True)
+    assert late and result['status'] == 'completed'
+    assert sum(size for _, size in server.patches) == len(data)  # nothing was sent twice
+
+
+@responses.activate
 def test_window_refusals_are_waited_out_not_counted_as_failures(monkeypatch):
     monkeypatch.setattr('telestore.client.time.sleep', lambda seconds: None)
     data = bytes(range(200))
@@ -193,3 +216,30 @@ def test_without_split_large_files_are_still_rejected_locally():
     from telestore import FileSizeError
     with patch('telestore.client.get_file_size', return_value=3 * 1024 ** 3), pytest.raises(FileSizeError):
         client().upload_resumable_async(b'x')
+
+
+@responses.activate
+def test_parallel_chunk_responses_arriving_out_of_order_do_not_fail_the_upload(monkeypatch):
+    """The receipt of the first of two parallel chunks may be read last. It is older and says
+    bytes are missing, although the server has them all: the upload must still finish."""
+    monkeypatch.setattr('telestore.client.time.sleep', lambda seconds: None)
+    data = bytes(range(16))
+    server = SplitServer(data).install()  # one part, two 8-byte chunks in parallel
+    both_received = threading.Event()
+    older_chunk_seen = threading.Event()
+
+    def patch(request):
+        if int(request.headers['Upload-Offset']) == 0:
+            answer = server.patch(request)  # this receipt says 8 of 16 bytes
+            older_chunk_seen.set()
+            assert both_received.wait(10)
+            threading.Event().wait(0.3)     # let the client process the newer receipt first
+            return answer
+        assert older_chunk_seen.wait(10)
+        answer = server.patch(request)
+        both_received.set()
+        return answer
+    responses.remove(responses.PATCH, server.url)
+    responses.add_callback(responses.PATCH, server.url, callback=patch)
+    result = client().upload_resumable(data, filename='big.bin', idempotency_key=str(uuid4()), split=True)
+    assert result.file_id == 'tsp_abc'

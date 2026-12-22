@@ -50,9 +50,3 @@ def sweep_split_uploads(limit=100):
         results[outcome] = results.get(outcome, 0) + 1
     results['orphans'] = delete_orphans()
     return results
-
-
-@shared_task
-def check_part_invariants_task():
-    from files.parts.monitors import run_checks
-    return run_checks(alert=True)

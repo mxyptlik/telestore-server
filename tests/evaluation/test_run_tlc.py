@@ -1,4 +1,6 @@
 """Tests for tools/run_tlc.py model selection and output parsing (no Java needed)."""
+import json
+import re
 from pathlib import Path
 
 from tools import run_tlc
@@ -39,3 +41,42 @@ def test_parse_reads_outcome_and_statistics():
                       'depth': 12, 'trace_length': None}
     failed = run_tlc.parse('Error: Invariant NoConcurrentOverlap is violated.\nState 1: <Initial>\nState 2: <A>\n')
     assert (failed['outcome'], failed['violated'], failed['trace_length']) == ('violation', 'NoConcurrentOverlap', 2)
+
+
+def test_an_interrupted_run_keeps_its_progress_and_is_never_a_pass(tmp_path, monkeypatch):
+    write(tmp_path, 'specs/a/Foo.tla', '')
+    write(tmp_path, 'specs/a/Foo.cfg', '\\* EXPECT: pass\n')
+
+    def killed(command, *, stdout, timeout, **_kwargs):
+        stdout.write('Progress(7) at 2026-12-22 20:07:33: 1,903 states generated (872 s/min), '
+                     '427 distinct states found (176 ds/min), 71 states left on queue.\n')
+        raise run_tlc.subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(run_tlc, 'ROOT', tmp_path)
+    monkeypatch.setattr(run_tlc.subprocess, 'run', killed)
+    record = run_tlc.run_model('java', Path('x.jar'), tmp_path / 'specs/a/Foo.tla', tmp_path / 'specs/a/Foo.cfg',
+                               'auto', '3g', 5)
+    assert (record['ok'], record['outcome']) == (False, 'incomplete')
+    assert (record['depth'], record['states_generated'], record['distinct_states'], record['queued']) == (7, 1903, 427, 71)
+
+
+def test_list_nightly_is_the_complement_of_the_ci_set(capsys):
+    assert run_tlc.main(['--list-nightly']) == 0
+    nightly = set(json.loads(capsys.readouterr().out))
+    every = {cfg.name for _spec, cfg in run_tlc.models([])}
+    ci = {cfg.name for _spec, cfg in run_tlc.models([], skip_nightly=True)}
+    assert nightly == every - ci and nightly
+
+
+def test_every_split_upload_guard_has_an_ablation_that_must_fail():
+    """Each Bug named in Parts.tla has a config, so the model is shown to catch it on every push."""
+    spec = (ROOT / 'specs/upload/Parts.tla').read_text(encoding='utf-8')
+    bugs = set(re.findall(r'"(\w+)"', spec.split('Bugs == {')[1].split('}')[0])) - {'none'}
+    expected = {}
+    for path in (ROOT / 'specs/upload').glob('Parts_*.cfg'):
+        text = path.read_text(encoding='utf-8')
+        bug = re.search(r'Bug = "(\w+)"', text).group(1)
+        if bug != 'none':
+            expected[bug] = run_tlc.EXPECT.search(text).group(1)
+    assert set(expected) == bugs
+    assert {bug for bug, outcome in expected.items() if outcome == 'pass'} == {'no_lease_check'}

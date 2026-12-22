@@ -522,11 +522,14 @@ def queue_duplicates(upload, transport=None) -> bool:
 
     A timed-out send can publish a message after recovery already looked for
     it; the part is then sent again. Those duplicates carry the part's token,
-    so one search per retried part finds them. Returns False if a lookup failed.
+    so one search per retried part finds them. An owner retry resets the attempt
+    counter, so its receipt also marks a part as retried. Returns False if a
+    lookup failed.
     """
     transport = transport or get_transport()
     complete = True
-    for part in Parts.filter(upload=upload, attempts__gt=1).exclude(state=StoredFilePart.STATE_TRANSFERRING):
+    retried = Q(attempts__gt=1) | Q(owner_commands__status='accepted')
+    for part in Parts.filter(retried, upload=upload).exclude(state=StoredFilePart.STATE_TRANSFERRING).distinct():
         try:
             found = transport.find(upload.channel.chat_id, part.operation_token)
         except Exception:
@@ -701,13 +704,21 @@ def parked_parts(upload):
     return Parts.filter(upload=upload, state=StoredFilePart.STATE_STAGED, attempts__gte=config.max_attempts())
 
 
-def retry_parked_part(part_id) -> bool:
-    """Owner retry: give a parked part a fresh set of attempts."""
+def retry_parked_part(part_id, *, expected_updated_at=None) -> bool:
+    """Owner retry: give a parked part a fresh set of attempts.
+
+    With ``expected_updated_at`` the reset applies only to the exact state the
+    owner reviewed: every pipeline action moves ``updated_at``, so a part that
+    recovered, or was retried and parked again, is left alone.
+    """
     part = Parts.filter(pk=part_id).first()
     if part is None:
         return False
-    updated = Parts.filter(pk=part_id, state=StoredFilePart.STATE_STAGED, upload__status__in=ACTIVE,
-                           attempts__gte=config.max_attempts()).update(
+    parked = Parts.filter(pk=part_id, state=StoredFilePart.STATE_STAGED, upload__status__in=ACTIVE,
+                          attempts__gte=config.max_attempts())
+    if expected_updated_at is not None:
+        parked = parked.filter(updated_at=expected_updated_at)
+    updated = parked.update(
         attempts=0, next_eligible_at=None, last_error='', updated_at=timezone.now())
     if updated:
         schedule_pump(part.upload_id)

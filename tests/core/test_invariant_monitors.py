@@ -3,10 +3,14 @@ import hashlib
 import io
 import os
 import time
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from celery import current_app
+from django.conf import settings
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -152,8 +156,8 @@ class CheckInvariantsCommandTests(TestCase):
         self.assertIn('FAIL  receipt_ranges_well_formed', output)
         alert = OperationalAlert.objects.get()
         self.assertEqual((alert.alert_code, alert.severity, alert.dedupe_key),
-                         ('invariant.violation', 'critical', 'invariant:receipt_ranges_well_formed'))
-        self.assertEqual(alert.detail, {})  # no ids or user data in the alert
+                         ('invariant_violation.receipt_ranges_well_formed', 'critical', 'invariant:receipt_ranges_well_formed'))
+        self.assertEqual(alert.detail, {'count': 1})  # no ids or user data in the alert
 
     def test_no_alerts_flag_and_json_output(self):
         ResumableUpload.objects.filter(pk=self.upload_id).update(received_ranges=[[0, 4], [2, 6]])
@@ -169,3 +173,56 @@ class CheckInvariantsCommandTests(TestCase):
         from django.core.management.base import CommandError
         with self.assertRaises(CommandError):
             call_command('check_invariants', '--only', 'nope')
+
+
+class ScheduleTests(TestCase):
+    def test_beat_runs_every_monitor_exactly_once_per_interval(self):
+        entries = {name: entry for name, entry in settings.CELERY_BEAT_SCHEDULE.items() if 'invariant' in entry['task']}
+        self.assertEqual(list(entries), ['check-invariants'])
+        entry = entries['check-invariants']
+        self.assertEqual(entry['schedule'], 900)
+        task = current_app.tasks[entry['task']]  # the name beat sends must be a registered task
+        calls = []
+        spies = {name: replace(item, check=lambda name=name: calls.append(name) or []) for name, item in MONITORS.items()}
+        with patch.dict(MONITORS, spies):
+            self.assertEqual(task.delay().get(), {'monitors': len(spies), 'failing': {}})
+        self.assertEqual(sorted(calls), sorted(MONITORS))
+
+    def test_monitors_of_every_app_are_registered(self):
+        modules = {entry.check.__module__ for entry in MONITORS.values()}
+        self.assertEqual(modules, {'core.invariant_monitors', 'files.invariant_monitors'})
+
+    @override_settings(FEATURE_FLAGS={'operational_alerts': True})
+    def test_a_broken_monitor_is_reported_and_does_not_stop_the_others(self):
+        def broken():
+            raise RuntimeError('boom')
+        with patch.dict(MONITORS, {'staging_orphans': replace(MONITORS['staging_orphans'], check=broken)}):
+            outcome = current_app.tasks['core.tasks.check_invariants_task'].delay().get()
+        self.assertEqual(outcome, {'monitors': len(MONITORS), 'failing': {'staging_orphans': 'RuntimeError'}})
+        self.assertEqual(OperationalAlert.objects.get().alert_code, 'invariant_monitor_failed.staging_orphans')
+
+
+class RepeatedAlertTests(TestCase):
+    """Beat runs the monitors every 15 minutes; an unchanged finding is sent once a day."""
+
+    def run_with(self, *ids, error=False):
+        from core import invariant_monitors as im
+
+        def check():
+            if error:
+                raise RuntimeError
+            return list(ids)
+        with patch.dict(im.MONITORS, {'fake': im.Monitor('fake', ('INV-UPL-001',), check, '')}):
+            im.run_monitors(['fake'])
+        return OperationalAlert.objects.get(dedupe_key='invariant:fake')
+
+    def test_same_finding_is_not_sent_again_but_changes_are(self):
+        alert = self.run_with('1')
+        self.assertIsNone(alert.delivered_at)
+        OperationalAlert.objects.update(delivered_at=timezone.now())
+        self.assertIsNotNone(self.run_with('1').delivered_at)          # unchanged: quiet
+        self.assertIsNone(self.run_with('1', '2').delivered_at)        # count changed: sent
+        OperationalAlert.objects.update(delivered_at=timezone.now() - timedelta(hours=25))
+        self.assertIsNone(self.run_with('1', '2').delivered_at)        # a day later: reminder
+        OperationalAlert.objects.update(delivered_at=timezone.now(), resolved_at=timezone.now())
+        self.assertIsNone(self.run_with('1', '2').resolved_at)         # came back after being resolved

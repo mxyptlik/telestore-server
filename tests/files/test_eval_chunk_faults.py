@@ -8,7 +8,7 @@ from django.test import TestCase
 
 from core.models import ResumableUpload, StagedObject, UploadJob
 from files import parallel_chunks
-from tests.support.faults import crash_everywhere, crashpoints_matching, known_crashpoints
+from tests.support.faults import crash_everywhere, crashpoints_matching, exercises_crashpoints
 from tests.support.receipts import ReceiptHarness
 
 DATA = b'0123456789'
@@ -48,18 +48,17 @@ class CrashEverywhereTests(TestCase):
         return crash_everywhere(scenario=scenario, recover=recover, check=check, setup=setup, points=points)
 
     @pytest.mark.invariant('INV-UPL-004', 'INV-CHK-001', 'INV-CHK-002', 'INV-CHK-004', 'INV-CHK-007', 'INV-CHK-008')
+    @exercises_crashpoints(*PARALLEL_POINTS)
     def test_parallel_upload_survives_a_crash_at_every_crashpoint(self):
         report = self.run_crashes(parallel=True, points=PARALLEL_POINTS)
         report.assert_every_point_reached()
         self.assertEqual(len(report.crashed), 7)
 
     @pytest.mark.invariant('INV-UPL-004', 'INV-CHK-005')
+    @exercises_crashpoints(*SEQUENTIAL_POINTS)
     def test_sequential_upload_survives_a_crash_at_every_crashpoint(self):
         report = self.run_crashes(parallel=False, points=SEQUENTIAL_POINTS)
         report.assert_every_point_reached()
-
-    def test_every_registered_crashpoint_is_exercised_by_a_fault_test(self):
-        self.assertEqual(sorted(set(PARALLEL_POINTS) | set(SEQUENTIAL_POINTS)), known_crashpoints())
 
 
 class LeaseExpiryFindingTests(TestCase):
@@ -112,7 +111,7 @@ class OrphanedStagingFindingTests(TestCase):
         outcome = crash_at('staging_written_before_job', lambda: harness.complete(upload_id, DIGEST))
         self.assertTrue(outcome.crashed)
         self.assertEqual(harness.finish(upload_id, DATA).status_code, 202)
-        staged_files = {str(path.resolve()) for path in Path(harness.staging.name).rglob('*') if path.is_file()}
+        staged_files = {str(path.resolve()) for path in Path(harness.staging.name).rglob('*.ready')}
         referenced = {str(Path(job.staged_path).resolve()) for job in UploadJob.objects.all()}
         self.assertEqual(StagedObject.objects.count(), 1)
         self.assertEqual(len(staged_files - referenced), 1, 'expected exactly one orphaned staged copy')

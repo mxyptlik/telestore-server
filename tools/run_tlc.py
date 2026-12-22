@@ -17,6 +17,12 @@ Usage::
     python tools/run_tlc.py --only Chunks.cfg    # one model
     python tools/run_tlc.py --json out.json      # also write stats for RESULTS.md
     python tools/run_tlc.py --skip-nightly       # what CI runs on every push
+    python tools/run_tlc.py --heap 3g --workers 2 --timeout 3600   # limits per model
+    python tools/run_tlc.py --list-nightly       # JSON list of nightly configs (CI matrix)
+
+A model that hits --timeout is reported as INCOMPLETE with the last progress TLC
+printed. That is a failure of the run, never a pass: the state space was not
+exhausted.
 
 A config too slow for every push says so with a ``\\* RUN: nightly`` line; the
 nightly workflow runs every model. New specs are picked up automatically.
@@ -40,6 +46,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EXPECT = re.compile(r'^\\\*\s*EXPECT:\s*(pass|violation\s+(\S+))\s*$', re.M)
 NIGHTLY = re.compile(r'^\\\*\s*RUN:\s*nightly\s*$', re.M)
+
+
+PROGRESS = re.compile(r'^Progress\((\d+)\) at .*?: ([\d,]+) states generated.*?, ([\d,]+) distinct states found'
+                      r'.*?, ([\d,]+) states left on queue', re.M)
 
 
 def find_jar(explicit: str | None) -> Path:
@@ -99,11 +109,15 @@ def parse(output: str) -> dict:
         result['distinct_states'] = int(match.group(2).replace(',', ''))
     if match := re.search(r'depth of the complete state graph search is (\d+)', output):
         result['depth'] = int(match.group(1))
+    if 'distinct_states' not in result and (progress := PROGRESS.findall(output)):
+        depth, generated, distinct, queued = (int(item.replace(',', '')) for item in progress[-1])
+        result.update(states_generated=generated, distinct_states=distinct, depth=depth, queued=queued)
     result['trace_length'] = len(re.findall(r'^State \d+:', output, flags=re.M)) or None
     return result
 
 
-def run_model(java: str, jar: Path, spec: Path, cfg: Path, workers: str) -> dict:
+def run_model(java: str, jar: Path, spec: Path, cfg: Path, workers: str,
+              heap: str | None = None, timeout: float | None = None) -> dict:
     text = cfg.read_text(encoding='utf-8')
     declared = EXPECT.search(text)
     if not declared:
@@ -111,13 +125,23 @@ def run_model(java: str, jar: Path, spec: Path, cfg: Path, workers: str) -> dict
                 'error': 'missing "\\* EXPECT: pass" or "\\* EXPECT: violation <Property>" line'}
     expected = ('pass', None) if declared.group(1) == 'pass' else ('violation', declared.group(2))
     with tempfile.TemporaryDirectory(prefix='tlc-') as metadir:
-        command = [java, '-XX:+UseParallelGC', '-cp', str(jar), 'tlc2.TLC', '-workers', workers,
+        command = [java, *([f'-Xmx{heap}'] if heap else []), '-XX:+UseParallelGC', '-cp', str(jar), 'tlc2.TLC', '-workers', workers,
                    '-noGenerateSpecTE', '-metadir', metadir, '-config', cfg.name, spec.name]
         started = time.monotonic()
-        completed = subprocess.run(command, cwd=spec.parent, capture_output=True, text=True, check=False)
+        timed_out = False
+        # A file, not a pipe, so the progress lines survive a timeout.
+        with open(Path(metadir) / 'tlc.log', 'w+', encoding='utf-8', errors='replace') as log:
+            try:
+                subprocess.run(command, cwd=spec.parent, stdout=log, stderr=subprocess.STDOUT, check=False,
+                               timeout=timeout)
+            except subprocess.TimeoutExpired:  # subprocess.run has killed TLC
+                timed_out = True
+            log.seek(0)
+            output = log.read()
         elapsed = round(time.monotonic() - started, 1)
-    output = completed.stdout + completed.stderr
     result = parse(output)
+    if timed_out and result['outcome'] == 'error':
+        result['outcome'] = 'incomplete'
     ok = (result['outcome'], result['violated']) == expected
     record = {'config': cfg.relative_to(ROOT).as_posix(), 'expected': ' '.join(filter(None, expected)),
               'ok': ok, 'seconds': elapsed, **result}
@@ -133,8 +157,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--java')
     parser.add_argument('--jar')
     parser.add_argument('--workers', default='auto')
+    parser.add_argument('--heap', help='maximum Java heap, e.g. 3g (default: the JVM decides)')
+    parser.add_argument('--timeout', type=float, help='stop each model after this many seconds (reported INCOMPLETE)')
+    parser.add_argument('--list-nightly', action='store_true', help='print the nightly configs as JSON and exit')
     parser.add_argument('--json', type=Path, help='write the results to this file')
     args = parser.parse_args(argv)
+    if args.list_nightly:
+        fast = {cfg for _, cfg in models(args.only, skip_nightly=True)}
+        print(json.dumps([cfg.name for _, cfg in models(args.only) if cfg not in fast]))
+        return 0
     java, jar = find_java(args.java), find_jar(args.jar)
     pairs = models(args.only, args.skip_nightly)
     if not pairs:
@@ -142,13 +173,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     results = []
     for spec, cfg in pairs:
-        record = run_model(java, jar, spec, cfg, args.workers)
+        record = run_model(java, jar, spec, cfg, args.workers, args.heap, args.timeout)
         results.append(record)
         stats = (f"{record.get('distinct_states', '?')} distinct states, depth {record.get('depth', '?')}, "
-                 f"{record.get('seconds', '?')} s")
+                 f"{record.get('seconds', '?')} s"
+                 + (f", {record['queued']} still queued" if 'queued' in record else '')
+                 + (f", trace of {record['trace_length']} states" if record.get('trace_length') else ''))
         got = record.get('outcome', 'error') + (f" {record['violated']}" if record.get('violated') else '')
         print(f"{'OK  ' if record['ok'] else 'FAIL'} {record['config']}: expected {record.get('expected', '?')}, "
               f"got {got} ({stats})")
+        sys.stdout.flush()
         if not record['ok']:
             print(record.get('error') or record.get('tail', ''))
     if args.json:

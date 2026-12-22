@@ -149,7 +149,7 @@ Evidence: [developer hub](evidence/developers/README.md).
 - [x] Duplicate skip check behind `UPLOAD_DEDUP_CHECK_ENABLED` (default off).
 - [x] Offline benchmark `tools/bench_upload.py`.
 - [ ] Measure a real 1 GB upload end to end (first byte, MB/s, total) on the hosted proxy, sequential versus adaptive.
-- [ ] Decide on a per-user cap for parallel chunk threads on the web server.
+- [x] Per-user cap for parallel chunk threads on the web server (`UPLOAD_USER_MAX_PARALLEL_CHUNKS`).
 - [ ] Raise `TELEGRAM_SESSION_TRANSFER_CONCURRENCY` only after measuring FloodWait on a real account; consider a session pool.
 - [ ] Decide whether to build true storage deduplication (reference counting across purge, replica removal and restore).
 - [ ] Release the SDK with the parallel upload options.

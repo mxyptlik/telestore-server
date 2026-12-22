@@ -21,7 +21,8 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 
 from core import recovery
 from core.models import PartOrphan, ResumableUpload, StoredFile, StoredFilePart
-from files.parts import monitors, pipeline
+from core.invariant_monitors import run_monitors
+from files.parts import pipeline
 from files.parts.layout import check_tiling
 from files.parts.transport import operation_marker
 from tests.files.parts_support import CHUNK, SplitFixture
@@ -293,10 +294,11 @@ class PartsMachine(RuleBasedStateMachine):
     @invariant()
     def monitors_agree(self):
         """The production checks (layer L9) report nothing on any reachable state."""
-        report = monitors.run_checks(only={'ready_files_have_all_parts', 'part_ranges_tile_file',
-                                           'stored_parts_have_hash_and_location', 'uploads_within_window',
-                                           'single_part_mirrors_file'})
-        assert all(not result['violations'] for result in report.values()), report
+        results = run_monitors({'ready_files_have_all_parts', 'part_ranges_tile_file',
+                                'stored_parts_have_hash_and_location', 'uploads_within_window',
+                                'single_part_mirrors_file'}, record_alerts=False)
+        assert len(results) == 5
+        assert not any(result.violations or result.error for result in results), results
 
     # -- INV-PRT-009 at the end of every run -----------------------------------------
     def drain_step(self):

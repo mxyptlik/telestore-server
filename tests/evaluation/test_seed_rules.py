@@ -206,8 +206,6 @@ class ShareLinkTests(TestCase):
         self.assertFalse(self.opens(old_url))
         self.assertTrue(self.opens(new_url))
 
-    @pytest.mark.xfail(strict=True, reason='S-1: un-sharing does not bump share_version, so re-sharing with the '
-                                           'same absolute expires_at revives links issued before the revocation')
     def test_a_revoked_link_stays_dead_after_resharing_with_the_same_expiry(self):
         expires_at = (timezone.now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
         links = self.share(expires_at=expires_at)
@@ -215,6 +213,20 @@ class ShareLinkTests(TestCase):
         self.unshare()  # the owner revokes the link
         self.share(expires_at=expires_at)  # later shares again, same expiry
         self.assertFalse(self.opens(url))
+
+    def test_a_link_stays_dead_after_the_expiry_is_changed_and_changed_back(self):
+        first = (timezone.now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
+        second = (timezone.now() + timedelta(hours=2)).replace(microsecond=0).isoformat()
+        url = self.share(expires_at=first)['share_view_url']
+        self.share(expires_at=second)
+        self.share(expires_at=first)
+        self.assertFalse(self.opens(url))
+
+    def test_repeating_the_same_share_keeps_existing_links_working(self):
+        expires_at = (timezone.now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
+        url = self.share(expires_at=expires_at)['share_view_url']
+        self.share(expires_at=expires_at)
+        self.assertTrue(self.opens(url))
 
 
 def _walk_metrics(value, path='$'):

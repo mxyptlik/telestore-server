@@ -1,8 +1,8 @@
 # Stage 2: big files split into parts. Format: see README.md in this folder.
 # Design properties live in specs/upload/Parts.tla and specs/upload/PartRanges.tla.
-# Production monitors are the reconciler checks in files/parts/monitors.py
-# (management command `check_part_invariants`, periodic task
-# `files.tasks.check_part_invariants_task`).
+# Production monitors are in files/invariant_monitors.py, part of the shared registry
+# (`python manage.py check_invariants`, periodic task `core.tasks.check_invariants_task`;
+# `check_part_invariants` runs only these).
 
 - id: INV-PRT-001
   rule: >-

@@ -45,11 +45,26 @@ CONSTANTS
     MaxMsgs,        \* Telegram messages that may be created
     AllowCorrupt,   \* may one chunk carry the wrong bytes?
     Dedup,          \* model a second file that links the same parts
-    HostileLeases   \* may a lease expire while its worker is still alive?
+    HostileLeases,  \* may a lease expire while its worker is still alive?
+    Bug             \* "none", or the name of one guard to remove (ablations)
 
-ASSUME N \in Nat \ {0} /\ C \in Nat \ {0} /\ W \in Nat \ {0}
+Bugs == {"none",
+         "adopt_queued",    \* recovery adopts messages queued for deletion
+         "trust_queue",     \* the deleter skips its reference re-check
+         "early_drop",      \* staging dropped before the part is hashed
+         "no_window",       \* chunks accepted beyond the part window
+         "rewrite_staged",  \* a wrong chunk may overwrite a staged part
+         "skip_file_hash",  \* finalize ignores the whole-file sha256
+         "no_lease_check",  \* commit checks the part state, not the lease
+         "no_recovery"}     \* expired transfers are never recovered
+
+ASSUME N \in Nat \ {0} /\ C \in Nat \ {0} /\ W \in Nat \ {0} /\ Bug \in Bugs
 
 NoWorker == "none"
+\* The lease of a worker that is gone (crashed, or gave up after a timeout).
+\* In the code every claim has a fresh lease token, so once its worker is gone
+\* nobody can present that token again: which worker it was does not matter.
+DeadLease == "dead"
 NoMsg == 0
 PartIds == 0..(N - 1)
 ChunkIds == 1..C
@@ -115,6 +130,17 @@ fil == <<file, file2>>
 bud == <<crashes, failures>>
 prt == <<pstate, snap, lease, deleted, pmsg>>
 
+\* A worker that goes idle forgets its part and message. Nothing reads them
+\* afterwards; keeping stale values would only multiply equivalent states.
+GoIdle(w) ==
+    /\ ws' = [ws EXCEPT ![w] = "idle"]
+    /\ wp' = [wp EXCEPT ![w] = 0]
+    /\ wm' = [wm EXCEPT ![w] = NoMsg]
+
+\* The worker disappears without giving its lease back.
+AbandonLease(w) ==
+    lease' = IF lease[wp[w]] = w THEN [lease EXCEPT ![wp[w]] = DeadLease] ELSE lease
+
 Init ==
     /\ status = "receiving"
     /\ recv = [p \in PartIds |-> {}]
@@ -150,7 +176,7 @@ Init ==
 \* an already-received chunk without rewriting it).
 ReceiveChunk(p, c) ==
     /\ status = "receiving"
-    /\ p < Base + W
+    /\ p < Base + W \/ Bug = "no_window"
     /\ pstate[p] = "missing"
     /\ ~deleted[p]
     /\ c \notin recv[p]
@@ -161,9 +187,9 @@ ReceiveCorruptChunk(p, c) ==
     /\ AllowCorrupt /\ ~corruptUsed
     /\ status = "receiving"
     /\ p < Base + W
-    /\ pstate[p] = "missing"
     /\ ~deleted[p]
-    /\ c \notin recv[p]
+    /\ \/ pstate[p] = "missing" /\ c \notin recv[p]
+       \/ Bug = "rewrite_staged" /\ pstate[p] = "staged"
     /\ recv' = [recv EXCEPT ![p] = @ \cup {c}]
     /\ partOk' = [partOk EXCEPT ![p] = FALSE]
     /\ corruptUsed' = TRUE
@@ -233,19 +259,20 @@ TelegramUpload(w) ==
 WorkerAbort(w) ==
     /\ ws[w] = "claimed"
     /\ deleted[wp[w]]
-    /\ ws' = [ws EXCEPT ![w] = "idle"]
-    /\ UNCHANGED <<status, rcv, prt, hsh, wp, wm, tg, del, fil, bud>>
+    /\ GoIdle(w)
+    /\ AbandonLease(w)
+    /\ UNCHANGED <<status, rcv, pstate, snap, deleted, pmsg, hsh, tg, del, fil, bud>>
 
 \* A confirmed failure (or a FloodWait): give the part back if we still
 \* hold its lease. Nothing was published.
 Release(w) ==
-    /\ ws' = [ws EXCEPT ![w] = "idle"]
+    /\ GoIdle(w)
     /\ failures' = failures + 1
     /\ IF lease[wp[w]] = w /\ pstate[wp[w]] = "transferring"
        THEN /\ pstate' = [pstate EXCEPT ![wp[w]] = "staged"]
             /\ lease' = [lease EXCEPT ![wp[w]] = NoWorker]
        ELSE UNCHANGED <<pstate, lease>>
-    /\ UNCHANGED <<status, rcv, snap, deleted, pmsg, hsh, wp, wm, tg, del, fil, crashes>>
+    /\ UNCHANGED <<status, rcv, snap, deleted, pmsg, hsh, tg, del, fil, crashes>>
 
 TelegramFail(w) ==
     /\ ws[w] = "claimed"
@@ -264,14 +291,15 @@ TelegramTimeout(w) ==
     /\ ~deleted[wp[w]]
     /\ failures < MaxFailures
     /\ failures' = failures + 1
-    /\ ws' = [ws EXCEPT ![w] = "idle"]
+    /\ GoIdle(w)
+    /\ AbandonLease(w)
     /\ \/ /\ nextMsg <= MaxMsgs
           /\ msgs' = msgs \cup {nextMsg}
           /\ mpart' = [mpart EXCEPT ![nextMsg] = wp[w]]
           /\ mcontent' = [mcontent EXCEPT ![nextMsg] = Content(wp[w])]
           /\ nextMsg' = nextMsg + 1
        \/ UNCHANGED tg
-    /\ UNCHANGED <<status, rcv, prt, hsh, wp, wm, del, fil, crashes>>
+    /\ UNCHANGED <<status, rcv, pstate, snap, deleted, pmsg, hsh, del, fil, crashes>>
 
 \* Commit is one compare-and-swap on (state, lease token). A worker whose
 \* lease was lost reads the part afterwards and, unless the part already
@@ -279,44 +307,50 @@ TelegramTimeout(w) ==
 CommitPart(w) ==
     /\ ws[w] = "sent"
     /\ LET p == wp[w] IN
-       IF lease[p] = w /\ pstate[p] = "transferring"
+       IF IF Bug = "no_lease_check" THEN pstate[p] # "stored"
+                                    ELSE lease[p] = w /\ pstate[p] = "transferring"
        THEN /\ pstate' = [pstate EXCEPT ![p] = "stored"]
             /\ pmsg' = [pmsg EXCEPT ![p] = wm[w]]
             /\ lease' = [lease EXCEPT ![p] = NoWorker]
-            /\ ws' = [ws EXCEPT ![w] = "idle"]
-       ELSE /\ ws' = [ws EXCEPT ![w] = IF pmsg[p] = wm[w] THEN "idle" ELSE "queueing"]
+            /\ GoIdle(w)
+       ELSE /\ IF pmsg[p] = wm[w]
+               THEN GoIdle(w)
+               ELSE ws' = [ws EXCEPT ![w] = "queueing"] /\ UNCHANGED <<wp, wm>>
             /\ UNCHANGED <<pstate, pmsg, lease>>
-    /\ UNCHANGED <<status, rcv, snap, deleted, hsh, wp, wm, tg, del, fil, bud>>
+    /\ UNCHANGED <<status, rcv, snap, deleted, hsh, tg, del, fil, bud>>
 
 QueueLostMessage(w) ==
     /\ ws[w] = "queueing"
     /\ orphans' = orphans \cup {wm[w]}
-    /\ ws' = [ws EXCEPT ![w] = "idle"]
-    /\ UNCHANGED <<status, rcv, prt, hsh, wp, wm, tg, deleting, cleared, fil, bud>>
+    /\ GoIdle(w)
+    /\ UNCHANGED <<status, rcv, prt, hsh, tg, deleting, cleared, fil, bud>>
 
 \* A worker process dies at any point (before or after its commit).
 Crash(w) ==
     /\ crashes < MaxCrashes
     /\ ws[w] # "idle"
-    /\ ws' = [ws EXCEPT ![w] = "idle"]
+    /\ GoIdle(w)
+    /\ AbandonLease(w)
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<status, rcv, prt, hsh, wp, wm, tg, del, fil, failures>>
+    /\ UNCHANGED <<status, rcv, pstate, snap, deleted, pmsg, hsh, tg, del, fil, failures>>
 
 \* Leases expire on time. With hostile timing they may expire while the
 \* worker is still running; otherwise only for a dead (idle) worker.
 ExpireLease(p) ==
     /\ pstate[p] = "transferring"
     /\ lease[p] # NoWorker
-    /\ HostileLeases \/ ws[lease[p]] = "idle" \/ wp[lease[p]] # p
+    /\ HostileLeases \/ lease[p] = DeadLease
     /\ lease' = [lease EXCEPT ![p] = NoWorker]
     /\ UNCHANGED <<status, rcv, pstate, snap, deleted, pmsg, hsh, wrk, tg, del, fil, bud>>
 
 \* Recovery of an expired transfer: a message carrying the part's token and
 \* the staged bytes, and not queued for deletion, is confirmation; anything
 \* else sends the part back to staged.
-Adoptable(p) == {m \in msgs : mpart[m] = p /\ mcontent[m] = snap[p] /\ m \notin orphans}
+Adoptable(p) == {m \in msgs : mpart[m] = p /\ mcontent[m] = snap[p]
+                            /\ (m \notin orphans \/ Bug = "adopt_queued")}
 
 RecoverPart(p) ==
+    /\ Bug # "no_recovery"
     /\ pstate[p] = "transferring"
     /\ lease[p] = NoWorker
     /\ IF Adoptable(p) # {}
@@ -331,7 +365,7 @@ RecoverPart(p) ==
 DropStaging(p) ==
     /\ UploadActive
     /\ pstate[p] = "stored"
-    /\ p < cursor
+    /\ p < cursor \/ Bug = "early_drop"
     /\ ~deleted[p]
     /\ deleted' = [deleted EXCEPT ![p] = TRUE]
     /\ UNCHANGED <<status, rcv, pstate, snap, lease, pmsg, hsh, wrk, tg, del, fil, bud>>
@@ -342,7 +376,7 @@ Finalize ==
     /\ status = "finalizing"
     /\ \A p \in PartIds : pstate[p] = "stored"
     /\ cursor = N
-    /\ IF hashOk
+    /\ IF hashOk \/ Bug = "skip_file_hash"
        THEN /\ status' = "completed"
             /\ file' = "ready"
        ELSE /\ status' = "failed"
@@ -370,7 +404,7 @@ ClaimOrphan(m) ==
 
 CheckOrphan(m) ==
     /\ m \in deleting \ cleared
-    /\ IF Referenced(m)
+    /\ IF Referenced(m) /\ Bug # "trust_queue"
        THEN /\ orphans' = orphans \ {m}      \* resolved as "referenced"
             /\ deleting' = deleting \ {m}
             /\ UNCHANGED cleared
@@ -473,7 +507,7 @@ LiveSpec == Spec /\ Fairness
 TypeOK ==
     /\ status \in UploadStates
     /\ pstate \in [PartIds -> PartStates]
-    /\ lease \in [PartIds -> Workers \cup {NoWorker}]
+    /\ lease \in [PartIds -> Workers \cup {NoWorker, DeadLease}]
     /\ cursor \in 0..N
     /\ msgs \subseteq MsgIds
     /\ orphans \subseteq MsgIds
@@ -531,4 +565,93 @@ Safety ==
 FinalizeEventuallyEnds == (status = "finalizing") ~> (status \in {"completed", "failed"})
 ReceivingEventuallyEnds == (status = "receiving") ~> (status # "receiving")
 UploadsComplete == FinalizeEventuallyEnds /\ ReceivingEventuallyEnds
+-----------------------------------------------------------------------------
+(***************************************************************************)
+(* State reduction for the safety runs (VIEW SafetyView).                  *)
+(*                                                                         *)
+(* TLC treats two states with the same view as one state.  That is sound   *)
+(* here because the view drops only what can no longer influence a guard,  *)
+(* an effect on something kept, or the truth of Safety:                    *)
+(*                                                                         *)
+(*   V1  names.  Message ids and worker ids are arbitrary: messages are    *)
+(*       described by what they hold and who points at them, workers by    *)
+(*       what they are doing.  (This replaces SYMMETRY.)                   *)
+(*   V2  irrelevant messages.  A message no worker holds matters only if a *)
+(*       part points at it or recovery could still adopt it.  A part never *)
+(*       leaves "stored", and recovery never adopts a queued message, so   *)
+(*       anything else can only be claimed, cleared and deleted, which     *)
+(*       nothing observes.  Two adoptable copies of the same bytes behave  *)
+(*       as one.                                                           *)
+(*   V3  an ended upload.  Once the upload is no longer active nobody can  *)
+(*       send chunks, fold, stage or claim, so chunk sets, the cursor, and *)
+(*       missing-versus-staged no longer matter.  Budgets matter only      *)
+(*       while a worker is still running.                                  *)
+(*   V4  nothing left to protect.  When the upload ended without a file,   *)
+(*       or every file was purged, no message can ever be referenced       *)
+(*       again, so the deletion progress of stored parts is unobservable.  *)
+(*                                                                         *)
+(* Safety itself is part of the view: a state that violates a property is  *)
+(* never merged with one that does not.  Steps that change only dropped    *)
+(* values become stuttering, so the relation is a stuttering bisimulation. *)
+(* TypeOK's cleared/deleting/orphans nesting is the one conjunct about     *)
+(* dropped values; those steps preserve it by inspection and the           *)
+(* unreduced Parts_Small.cfg checks it directly.  The view must not be     *)
+(* used for liveness.  The ablation configs (Bug # "none") use the view    *)
+(* too, to show that it does not hide the bugs.                            *)
+(***************************************************************************)
+ASSUME Cardinality(Workers) <= 2  \* a set of worker descriptions then determines the bag
+
+Over ==  \* V4
+    \/ status \in {"failed", "expired"}
+    \/ status = "completed" /\ file = "purged" /\ ~(Dedup /\ FileLive(file2))
+
+MsgView(m) ==
+    <<mpart[m], mcontent[m] = snap[mpart[m]], m \in msgs,
+      IF m \notin orphans THEN 0 ELSE IF m \notin deleting THEN 1 ELSE IF m \notin cleared THEN 2 ELSE 3,
+      {p \in PartIds : pmsg[p] = m}>>
+
+WorkerView(w) ==
+    CASE ws[w] = "idle" -> <<0>>
+      [] ws[w] = "claimed" -> <<1, wp[w], lease[wp[w]] = w, deleted[wp[w]]>>
+      [] ws[w] = "sent" -> <<2, wp[w], lease[wp[w]] = w, MsgView(wm[w])>>
+      [] ws[w] = "queueing" -> <<3, MsgView(wm[w])>>
+
+LeaseView(p) == IF lease[p] = NoWorker THEN 0 ELSE IF lease[p] = DeadLease THEN 1 ELSE 2
+
+PartView(p) ==
+    IF UploadActive
+    THEN <<pstate[p], LeaseView(p), snap[p] = Content(p), recv[p], partOk[p], deleted[p]>>
+    ELSE <<IF pstate[p] = "staged" /\ Bug # "no_lease_check" THEN "missing" ELSE pstate[p],
+           LeaseView(p), pstate[p] = "missing" \/ snap[p] = Content(p)>>
+
+LooseMessages ==
+    LET held == {wm[w] : w \in Workers}
+        adoptable(m) ==
+            /\ m \in msgs /\ m \notin orphans
+            /\ \/ pstate[mpart[m]] = "transferring"
+               \/ UploadActive /\ pstate[mpart[m]] = "staged"
+        owned(m) == \E p \in PartIds : pmsg[p] = m
+    IN {MsgView(m) : m \in {k \in 1..(nextMsg - 1) : k \notin held /\ (adoptable(k) \/ (owned(k) /\ ~Over))}}
+
+SafetyView ==
+    LET running == {ws[w] : w \in Workers} IN
+    \* An ended upload still drops staging under a slow worker; a completed one does not.
+    <<IF status = "failed" THEN "expired" ELSE status,
+      Over,
+      IF Over THEN <<>> ELSE <<file, file2>>,
+      IF UploadActive THEN <<cursor, hashOk, corruptUsed>> ELSE <<>>,
+      [p \in PartIds |-> PartView(p)],
+      {WorkerView(w) : w \in Workers},
+      LooseMessages,
+      IF UploadActive \/ running # {"idle"} THEN crashes ELSE 0,
+      IF UploadActive \/ "claimed" \in running THEN <<failures, nextMsg>> ELSE <<>>,
+      \* This ablation breaks the premise of V2, so it keeps every message.
+      IF Bug = "adopt_queued" THEN <<msgs, mpart, orphans, deleting, cleared>> ELSE <<>>,
+      Safety>>
+
+\* For the liveness run. Once the upload has ended both halves of
+\* UploadsComplete hold for good (status never returns to an active value), so
+\* a counterexample stays inside this constraint for ever and cannot be cut.
+StillActive == UploadActive
+
 =============================================================================

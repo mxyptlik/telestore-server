@@ -56,6 +56,8 @@ _RESUMABLE_CHUNK_SIZE = 8 * 1024 ** 2
 _RESUMABLE_ATTEMPTS = 3
 # Consecutive retryable chunk failures tolerated by the parallel path.
 _PARALLEL_FAILURE_LIMIT = 8
+# How long chunks may wait while the account's other uploads use its share.
+_USER_BUSY_SECONDS = 15 * 60
 
 
 def _missing_ranges(ranges, size):
@@ -719,6 +721,7 @@ class TeleStoreClient:
             return response.status_code, response, time.monotonic() - began
 
         refreshes = 0
+        busy_deadline = time.monotonic() + _USER_BUSY_SECONDS
         split = current.get('chunk_mode') == 'split'
         window = {'end': None, 'wait': None, 'blocked': False}
         stall_deadline = time.monotonic() + _SPLIT_STALL_SECONDS
@@ -794,6 +797,7 @@ class TeleStoreClient:
                                 window['end'] = window_end_of(current)
                             controller.on_success(end - start, elapsed)
                             failures = 0
+                            busy_deadline = time.monotonic() + _USER_BUSY_SECONDS
                             sent += end - start
                             controller.record_progress(sent)
                             report(sent)
@@ -809,8 +813,13 @@ class TeleStoreClient:
                             'range_in_flight', 'too_many_parallel_chunks', 'receipt_busy')
                             or (type(status) is int and (status in (408, 429) or status >= 500)))
                         if retryable:
-                            failures += 1
-                            if failures > _PARALLEL_FAILURE_LIMIT:
+                            if code == 'too_many_user_chunks':
+                                # Other uploads of this account are using its share: wait for a turn.
+                                gave_up = time.monotonic() >= busy_deadline
+                            else:
+                                failures += 1
+                                gave_up = failures > _PARALLEL_FAILURE_LIMIT
+                            if gave_up:
                                 raise fail('Upload did not advance. Retry using the same upload key and file.')
                             retry.append((start, end))
                             controller.on_failure(
@@ -849,7 +858,10 @@ class TeleStoreClient:
                 if current['status'] != 'receiving':
                     return current
                 continue
-            if not refresh:
+            # Replies can be handled out of order, so the last one may describe an
+            # older state. Only a fresh receipt proves that bytes are missing.
+            stale = split and current['offset'] != size
+            if not refresh and not stale:
                 return current
             refreshes += 1
             if refreshes > _RESUMABLE_ATTEMPTS:

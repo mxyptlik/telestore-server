@@ -3,7 +3,13 @@
 Each monitor re-checks one ledger rule against real data and returns the ids of
 rows (or staged keys) that break it. Monitors only read; the runner records one
 deduplicated ``OperationalAlert`` per failing monitor (delivered to Telegram by
-the existing alert task). Run them with ``python manage.py check_invariants``.
+the existing alert task). Run them with ``python manage.py check_invariants``;
+Celery beat runs them all every INVARIANT_MONITOR_INTERVAL_SECONDS through
+``core.tasks.check_invariants_task``.
+
+Any app can add monitors in its own ``<app>/invariant_monitors.py`` (Stage 2:
+``files/invariant_monitors.py``); they are loaded at start-up by ``CoreConfig``.
+There is one registry, one runner and one alert per failing monitor.
 
 Register a monitor with ``@monitor("<name>", "<rule id>", ...)``; the name is the
 ``monitor`` field of the ledger rule, and tools/check_invariant_ledger.py finds
@@ -48,6 +54,8 @@ MONITORS: dict[str, Monitor] = {}
 
 def monitor(name: str, *rules: str):
     def register(check):
+        if name in MONITORS and MONITORS[name].check.__module__ != check.__module__:
+            raise ValueError(f'invariant monitor {name!r} is registered twice')
         MONITORS[name] = Monitor(name, rules, check, (check.__doc__ or '').strip())
         return check
     return register
@@ -115,12 +123,14 @@ def one_job_per_receipt() -> list[str]:
 def finalizing_receipts_not_stuck() -> list[str]:
     """Receipts left FINALIZING without a job for longer than
     INVARIANT_FINALIZING_STUCK_SECONDS (default 30 min): a finalize that crashed
-    and was never retried. The upload is safe but waits for its client."""
+    and was never retried. The upload is safe but waits for its client. Split
+    uploads never get a job and stay FINALIZING while their parts are sent;
+    stalled_split_uploads watches those."""
     limit = getattr(settings, 'INVARIANT_FINALIZING_STUCK_SECONDS', 1800)
     cutoff = timezone.now() - timedelta(seconds=limit)
     return _ids(ResumableUpload.objects.filter(
         status=ResumableUpload.STATUS_FINALIZING, upload_job__isnull=True, updated_at__lt=cutoff,
-        expires_at__gt=timezone.now()))
+        expires_at__gt=timezone.now()).exclude(chunk_mode=ResumableUpload.MODE_SPLIT))
 
 
 @monitor('successful_jobs_have_files', 'INV-UPL-003')
@@ -172,6 +182,19 @@ def staging_orphans() -> list[str]:
     return sorted(name for name in candidates if name not in known)
 
 
+def _already_reported(result: MonitorResult) -> bool:
+    """The same finding was sent to the owner within INVARIANT_ALERT_REPEAT_SECONDS
+    (default one day). A changed count, a new kind of failure, an alert not yet
+    delivered or one marked resolved is always recorded."""
+    from core.models import OperationalAlert
+    kind = 'invariant_monitor_failed' if result.error else 'invariant_violation'
+    repeat = getattr(settings, 'INVARIANT_ALERT_REPEAT_SECONDS', 24 * 60 * 60)
+    alert = OperationalAlert.objects.filter(
+        dedupe_key=f'invariant:{result.name}', alert_code=f'{kind}.{result.name}', resolved_at__isnull=True,
+        delivered_at__gt=timezone.now() - timedelta(seconds=repeat)).first()
+    return alert is not None and (alert.detail or {}).get('count') == (None if result.error else result.violations)
+
+
 def run_monitors(names=None, *, record_alerts=True) -> list[MonitorResult]:
     """Run monitors (all, or the named ones) and record one alert per failing monitor."""
     from core.alerts import record_operational_alert
@@ -186,9 +209,11 @@ def run_monitors(names=None, *, record_alerts=True) -> list[MonitorResult]:
         except Exception as exc:  # a broken monitor is reported, never hidden as "healthy"
             result = MonitorResult(name, entry.rules, 0, [], error=type(exc).__name__)
         results.append(result)
-        if record_alerts and (result.violations or result.error):
+        if record_alerts and (result.violations or result.error) and not _already_reported(result):
+            # The code names the monitor because the Telegram message shows only the code.
             record_operational_alert(
-                'invariant.monitor_failed' if result.error else 'invariant.violation',
+                f"{'invariant_monitor_failed' if result.error else 'invariant_violation'}.{name}",
                 severity='critical', dedupe_key=f'invariant:{name}',
+                detail=None if result.error else {'count': result.violations},
             )
     return results

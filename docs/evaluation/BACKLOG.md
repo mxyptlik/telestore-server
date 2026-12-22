@@ -14,12 +14,10 @@ does not check them yet.
 
 | Rule | Planned model | Stage |
 |---|---|---|
-| INV-UPL-003 | `specs/upload/Parts.tla` covers "ready only if every piece is stored" once files have parts | Stage 2 |
-| INV-DEL-001 | `specs/deletion/Lifecycle.tla`: soft delete, restore, purge, replicas, provider deletes that time out | Stage 3 (before dedup shares messages) |
-| INV-DEL-002 | same lifecycle model, property `RestorableUntilDeadline` | Stage 3 |
-| INV-ACC-001 | Not a good fit for TLA+. Planned instead: an L4 property test that generates users, keys and files and calls every endpoint in `core/access.py` as a non-owner. Owner to confirm "design n/a". | Stage 3 |
-| INV-SHR-001 | small `specs/sharing/Links.tla` (share, revoke, expire, re-share version bumps) or owner-confirmed "n/a" with a property test | Stage 4 (better sharing) |
+| INV-UPL-003 | The split path is modelled: `specs/upload/Parts.tla#ReadyImpliesComplete` (INV-PRT-001). This rule is about upload *jobs*, the single-message path in `core/tasks.py` / `core/upload_execution.py`, which no model covers yet: a small `specs/upload/Jobs.tla` (claim, send, unknown outcome, link the file) | Stage 3 |
+| INV-ACC-001 | Not a good fit for TLA+. The property test planned instead exists: `tests/evaluation/test_access_properties.py` calls every endpoint in the URL configuration as every kind of outsider. Owner to confirm "design n/a". | Owner decision |
 | INV-CMP-001 | A wire contract is checked by transcript replay (L6), not a model. Owner to confirm "design n/a" so the ledger can say so explicitly. | Stage E follow-up |
+| INV-CHK-009 | A lock-protected counter in one process (`files/upload_slots.py`), tested with real threads. Owner to confirm "design n/a". | Stage E follow-up |
 | INV-CHK-005 | Covered by L6 transcripts; the legacy sequential protocol is the same wire contract as INV-CMP-001. Owner to confirm "design n/a". | Stage E follow-up |
 
 ## Production monitors (L9) still to write
@@ -34,16 +32,18 @@ does not check them yet.
 ## Other open items
 
 - `INV-UPL-003`: after a send, nothing re-reads the Telegram message to prove it still exists. A sampled
-  `stored_messages_exist` monitor needs a rate-limited Telegram read and is deferred to Stage 2 parts.
-- `INV-UPL-004`: crashpoints cover the resumable receipt path only. The Celery transfer path
-  (`core/tasks.py`, `core/upload_execution.py`) gets crashpoints with Stage 2's per-part pipeline.
-- F-3 (`docs/evaluation/RESULTS.md`): a crash between writing a staged copy and committing its job leaves an
-  orphaned file in the staging root. The `staging_orphans` monitor reports it, but nothing removes it. A
-  cleanup (delete orphans older than the grace period, after the monitor's check) is a storage-hygiene item,
-  not a correctness one; decide it with Stage 2's staging changes.
+  `stored_messages_exist` monitor needs a rate-limited Telegram read. Stage 2 did not add it: its monitors
+  check part rows, not Telegram. Still open, for parts and single-message files alike.
+- `INV-UPL-004`: crashpoints cover the resumable receipt path and Stage 2's per-part pipeline. The Celery
+  transfer path for single-message files (`core/tasks.py`, `core/upload_execution.py`) still has none.
 - mutmut cannot run on native Windows (it needs `fork`), so Python mutation scores come from the nightly
-  CI job. A local Windows run needs WSL with a Python that has `pip`/`venv`.
-- S-1 (`docs/evaluation/RESULTS.md`, `INV-SHR-001`): un-sharing does not bump `share_version`, so re-sharing
-  with the same absolute `expires_at` revives links issued before the revocation. Pinned by a strict `xfail`
-  in `tests/evaluation/test_seed_rules.py`. Fix (bump the version on un-share) needs the owner's go-ahead;
-  remove the `xfail` with it.
+  CI job. A local Windows run needs WSL with a Python that has `pip`/`venv`. The nightly mutmut jobs,
+  including the Stage 2 modules, have never run; their time and scores are unknown.
+  `tools/ast_mutation_sample.py` gives a local sample that is not comparable with mutmut's score.
+- `Parts.tla` limits (`specs/upload/README.md`): one crash, one failure, two workers, W up to 2; 3 parts are
+  not combined with dedup or a corrupt chunk; liveness assumes a live worker keeps its lease.
+- Deletion (`specs/deletion/README.md`): a worker that dies while holding a file's operation lock blocks the
+  owner's restore until an operator unlocks it, while the recovery deadline keeps running. Decide whether that
+  needs an alert or an extended deadline.
+- Deduplication: two one-message files that share a message can never both be purged, because each purge refuses
+  while the other file's row exists. Decide the behaviour before messages are shared.

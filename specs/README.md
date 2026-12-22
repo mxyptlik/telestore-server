@@ -28,6 +28,9 @@ Requirements: Java 11+ and `tla2tools.jar` v1.8.0 (sha256
 and verifies the jar; locally `run_tlc.py` looks in `.tools/` next to or above the
 repository, or uses `--java/--jar`, `JAVA`/`TLA2TOOLS_JAR`.
 
+Models by area: `upload/` (below), [`deletion/`](deletion/README.md) (trash, restore,
+purge) and [`sharing/`](sharing/README.md) (share links).
+
 ## upload/Chunks.tla - Stage 1 parallel chunk receipt and finalize
 
 Models `files/parallel_chunks.py` and the resumable endpoints in `files/views.py`:
@@ -108,3 +111,8 @@ Telegram delivery after the job exists (Stage 1 stops at job creation), the
 sequential (non-parallel) receipt mode, receipt expiry, and the SDK/browser
 schedulers. Those are covered by tests (L3-L6) and backlog items in
 `docs/evaluation/BACKLOG.md`.
+
+## upload/Parts.tla and upload/PartRanges.tla - Stage 2 split uploads
+
+See [upload/README.md](upload/README.md): the models, their results, the state reduction
+that makes them finish, the ablation configs (`Parts_Bug_*.cfg`) and what is not covered.

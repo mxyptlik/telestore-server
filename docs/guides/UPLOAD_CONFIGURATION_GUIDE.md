@@ -146,7 +146,7 @@ How a split upload works:
 4. The whole-file SHA-256 is folded part by part, in order, and its state is persisted, so a part's staging bytes can be deleted as soon as the part is stored and hashed.
 5. After `POST …/complete/` the receipt is `finalizing` (HTTP 202) and needs no client. When every part is stored and the digest matches, the file is created (`completed`, with `file_id`) in one transaction. A digest mismatch ends as `failed` with `error_code`. Clients poll `GET` on the receipt; there is no task ID for split uploads.
 
-Every Telegram deletion of a part message (abandoned upload, purge, replica removal, duplicate send) goes through a queue (`PartOrphan`): a deleter claims the row, re-checks that no file, part, replica or active upload still references the message, and only then deletes it. `python manage.py check_part_invariants` (also run every 10 minutes by Celery beat) checks the Stage 2 ledger rules against the database and raises a critical operational alert on any violation.
+Every Telegram deletion of a part message (abandoned upload, purge, replica removal, duplicate send) goes through a queue (`PartOrphan`): a deleter claims the row, re-checks that no file, part, replica or active upload still references the message, and only then deletes it. `python manage.py check_part_invariants` checks the Stage 2 ledger rules against the database. Celery beat runs those monitors together with every other invariant monitor (`check_invariants`) every `INVARIANT_MONITOR_INTERVAL_SECONDS` (default 900) and records one critical operational alert per violated rule.
 
 | Setting | Default | What it controls | Change it when |
 | --- | ---: | --- | --- |
@@ -161,7 +161,7 @@ Every Telegram deletion of a part message (abandoned upload, purge, replica remo
 | `UPLOAD_SPLIT_ALLOW_SLOW_HASH` | `False` | Split uploads need the OpenSSL SHA-256 midstate backend to persist the running hash; without it they stay off unless this is set (pure-Python hashing is far slower). | Only for testing on a machine without a usable libcrypto. |
 | `UPLOAD_USER_QUOTA_BYTES` | 0 (no quota) | Per-user storage quota: live and trashed files plus open receipts. New uploads beyond it get HTTP 413 `storage_quota_exceeded`. The usage page reports `quota_bytes` and `quota_used_bytes` when set. | Set when accounts must not grow without bound. |
 
-Known limits of this release: a multi-part file cannot be restored into a different channel (restore into its own channel works, including re-copying lost parts from verified replicas); owner-console retry of a parked part is available as `files.parts.pipeline.retry_parked_part(part_id)` from a Django shell, not yet as a console button; cross-file deduplication of parts is not implemented (the duplicate pre-check above still only skips uploads).
+Known limits of this release: a multi-part file cannot be restored into a different channel (restore into its own channel works, including re-copying lost parts from verified replicas); cross-file deduplication of parts is not implemented (the duplicate pre-check above still only skips uploads).
 
 ## 4. S3-compatible staging
 

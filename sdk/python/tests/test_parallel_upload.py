@@ -207,6 +207,31 @@ def test_persistent_failures_stop_with_the_upload_key():
     assert server.completed == 0
 
 
+USER_BUSY = (429, {'Retry-After': '0'}, {'code': 'too_many_user_chunks', 'error': 'busy'})
+
+
+@responses.activate
+def test_waiting_for_the_accounts_other_uploads_is_not_a_failure():
+    data = DATA[:16]
+    server = FakeServer(data, chunk_max=4).install()
+    server.failures = [USER_BUSY] * 40  # far beyond the consecutive-failure limit
+    client().upload_resumable_async(data, idempotency_key=str(uuid4()))
+    assert bytes(server.buffer) == data
+    assert server.completed == 1
+
+
+@responses.activate
+def test_waiting_for_the_accounts_other_uploads_ends_eventually(monkeypatch):
+    monkeypatch.setattr('telestore.client._USER_BUSY_SECONDS', 0)
+    data = DATA[:16]
+    server = FakeServer(data, chunk_max=4).install()
+    server.failures = [USER_BUSY] * 40
+    key = str(uuid4())
+    with pytest.raises(UploadError) as error:
+        client().upload_resumable_async(data, idempotency_key=key)
+    assert error.value.idempotency_key == key
+
+
 @responses.activate
 def test_permanent_rejection_is_raised_immediately():
     data = DATA[:16]
