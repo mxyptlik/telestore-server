@@ -137,3 +137,17 @@ The 21-case plan and configuration assertions passed. The isolated test
 configuration now uses a positive one-byte bot threshold for forced session
 cases. Full-size cases, the remaining combinations, and multi-bot live results
 remain pending. This workstation's environment currently provides one bot token.
+
+## Big files stored in parts
+
+`split_drill.py` checks split uploads against real Telegram without Docker. It sends about 25 MB of
+generated data to a new private channel and deletes the channel afterwards. Rehearse it first; the
+rehearsal uses a fake Telegram and no network:
+
+```powershell
+python tools/live_transfer/split_drill.py --rehearse
+python tools/live_transfer/split_drill.py --env .env --session "C:/path/to/telestore_session.session"
+```
+
+It covers splitting, joining, ranges, lost replies, restore and permanent delete. It does not cover
+gigabyte-sized parts, Celery workers or PostgreSQL.

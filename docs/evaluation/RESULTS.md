@@ -408,3 +408,31 @@ still nothing *observed*.
 - The view comparison was run for two small configs, not for the largest ones; there the
   reduction rests on the written argument.
 - The changed nightly workflow has not run on GitHub; its YAML was only parsed.
+
+### Live Telegram drill for split files (2026-12-23)
+
+`tools/live_transfer/split_drill.py`, run once from the owner's laptop with a real Telegram user
+session, a new private channel (deleted afterwards) and a new SQLite database. All 9 checks passed:
+the SDK stored 24,117,255 random bytes as 3 messages; the full download and ranges across both part
+boundaries were byte-identical; a lost reply, a send that never happened and a double send were each
+recovered with exactly one message per part; trash and restore worked; a permanent delete removed only
+that file's messages; every production monitor was clean.
+
+Limits: 11 MiB and 64 KiB parts, not 1 GiB; the lost outcomes were injected around the real transport,
+no worker process was killed; the worker tasks were called directly, without Celery, PostgreSQL or a web
+server; no FloodWait occurred. The upload took 309 s and the download 269 s.
+
+**Why it was slow, and two more runs the same night.** Telethon had no fast AES: `cryptg` was not in
+`requirements.txt`, and on Windows it found no usable OpenSSL, so it encrypted in pure Python. The
+drill was repeated twice on one faster network, once with and once without `cryptg` (one run each; all
+9 checks passed both times):
+
+| 24 MB file | First network, no cryptg | Second network, no cryptg | Second network, cryptg |
+|---|---|---|---|
+| Upload | 309 s | 136 s (114 s of processor time) | 49 s (4 s) |
+| Download | 269 s | 218 s (140 s) | 24 s (1 s) |
+| All checks | 776 s | 435 s | 130 s |
+
+`cryptg` is now required and `tests/core/test_telegram_encryption.py` fails without it. On Linux
+Telethon can use OpenSSL instead; the hosted image was not measured. These are laptop numbers, not a
+speed result for a hosted server.
