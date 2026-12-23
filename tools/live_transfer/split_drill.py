@@ -147,7 +147,10 @@ class Faults:
         fault = self.script.pop(0) if self.script else None
         if fault == 'killed before publishing':
             raise PartOutcomeUnknown(fault)
+        started, size = time.monotonic(), os.path.getsize(args[0])
         sent = self.inner.upload(*args, **kwargs)
+        seconds = time.monotonic() - started
+        say(f'      sent a {size:,} byte part in {seconds:.1f} s ({size / 1000 / max(seconds, 0.001):,.0f} KB/s)')
         if fault == 'sent twice, reply lost':
             self.inner.upload(*args, **kwargs)
         if fault:
@@ -158,18 +161,24 @@ class Faults:
 class Drill:
     def __init__(self, telegram, transport, part_mib):
         self.telegram, self.transport, self.part = telegram, transport, part_mib * MIB
-        self.checks = []
+        self.checks, self.cpu = [], 0.0
 
     def passed(self, name, started):
-        self.checks.append({'check': name, 'seconds': round(time.monotonic() - started, 1)})
-        say(f'PASS  {name} ({self.checks[-1]["seconds"]} s)')
+        cpu = time.process_time()
+        seconds, used, self.cpu = time.monotonic() - started, cpu - self.cpu, cpu
+        self.checks.append({'check': name, 'seconds': round(seconds, 1), 'cpu_seconds': round(used, 1)})
+        say(f'PASS  {name} ({seconds:.1f} s, of which {used:.1f} s of processor time)')
 
     def prepare(self):
         from django.core.management import call_command
         from core.models import APIKey, DiningRoom, DiningRoomMember, TelegramChannel, User
+        from telethon.crypto import aes, libssl
+        say('Telegram encryption: ' + ('cryptg (fast)' if aes.cryptg else 'OpenSSL (fast)' if libssl.decrypt_ige
+                                       else 'pure Python (SLOW: install cryptg)'))
         call_command('migrate', verbosity=0)
         require(User.objects.count() == 0, 'Expected an empty database')
         self.chat = self.telegram.create()
+        self.cpu = time.process_time()
         self.channel = TelegramChannel.objects.create(name='split drill', chat_id=self.chat)
         room = DiningRoom.objects.create(name='split drill', current_channel=self.channel)
         self.user = User.objects.create_user(username='split-drill', email='qa@example.invalid', password=uuid4().hex)
