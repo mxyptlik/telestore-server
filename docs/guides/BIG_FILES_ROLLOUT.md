@@ -75,6 +75,10 @@ Record results (sizes, times, any alert) in the drill log. This step was **not**
 run as part of the Stage 2 implementation; it needs the owner's Telegram
 account.
 
+A small version without Docker passed on 2026-12-23: `python tools/live_transfer/split_drill.py`
+(see [RESULTS.md](../evaluation/RESULTS.md)). It does not replace this step: its files are small and no
+worker is killed.
+
 ## Step 3: everyone
 
 ```env

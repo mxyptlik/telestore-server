@@ -408,3 +408,17 @@ still nothing *observed*.
 - The view comparison was run for two small configs, not for the largest ones; there the
   reduction rests on the written argument.
 - The changed nightly workflow has not run on GitHub; its YAML was only parsed.
+
+### Live Telegram drill for split files (2026-12-23)
+
+`tools/live_transfer/split_drill.py`, run once from the owner's laptop with a real Telegram user
+session, a new private channel (deleted afterwards) and a new SQLite database. All 9 checks passed:
+the SDK stored 24,117,255 random bytes as 3 messages; the full download and ranges across both part
+boundaries were byte-identical; a lost reply, a send that never happened and a double send were each
+recovered with exactly one message per part; trash and restore worked; a permanent delete removed only
+that file's messages; every production monitor was clean.
+
+Limits: 11 MiB and 64 KiB parts, not 1 GiB; the lost outcomes were injected around the real transport,
+no worker process was killed; the worker tasks were called directly, without Celery, PostgreSQL or a web
+server; no FloodWait occurred. The upload took 309 s and the download 269 s, so this is not a
+speed result for a hosted server.
