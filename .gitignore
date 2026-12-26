@@ -1,5 +1,6 @@
 .env
 .hintrc
+frontend/dist-pages/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
