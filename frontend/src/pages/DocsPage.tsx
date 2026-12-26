@@ -87,6 +87,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+const showcase = import.meta.env.MODE === 'pages';
+
 function Topic({ topic }: { topic: string }) {
   switch (topic) {
     case 'self-host':
@@ -294,7 +296,7 @@ npm run build`}</Code>
         <>
           <Section title="Create a key">
             <p>
-              Open <Link to="/api-keys">API keys</Link>, name your application and create a key.
+              Open {showcase ? 'API keys on your own TeleStore server' : <Link to="/api-keys">API keys</Link>}, name your application and create a key.
               Copy it before dismissing the result.
             </p>
           </Section>
@@ -539,7 +541,7 @@ client.retry_upload(error.upload_id)`}</Code>
           </Section>
           <Section title="2. Connect">
             <p>
-              Create an <Link to="/api-keys">API key</Link> and set your key and deployment URL in
+              Create an {showcase ? 'API key on your own TeleStore server' : <Link to="/api-keys">API key</Link>} and set your key and deployment URL in
               the environment.
             </p>
             <Code>{clientCode}</Code>
@@ -562,6 +564,10 @@ client.close()`}</Code>
 
 export default function DocsPage() {
   const { user } = useAuth();
+  return <DocsContent signedIn={Boolean(user)} />;
+}
+
+export function DocsContent({ signedIn: user = false }) {
   const [params] = useSearchParams();
   const requested = params.get('topic');
   const index = Math.max(
@@ -585,9 +591,9 @@ export default function DocsPage() {
           <Link to="/">Product</Link>
           <Link to="/developers/">Developers</Link>
           <a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
-          <Link to={user ? '/files/uploaded/' : '/auth/login/'}>
+          {showcase ? <a href={SDK_REPOSITORY_URL}>Python SDK</a> : <Link to={user ? '/files/uploaded/' : '/auth/login/'}>
             {user ? 'My files' : 'Log in'} <ArrowRight size={15} />
-          </Link>
+          </Link>}
         </nav>
       </header>
       <div className="docs-layout">
@@ -605,8 +611,8 @@ export default function DocsPage() {
               </Link>
             ))}
           </nav>
-          <Link className="docs-key-link" to="/api-keys">
-            Manage API keys <ArrowRight size={14} />
+          <Link className="docs-key-link" to={showcase ? topicUrl('self-host') : '/api-keys'}>
+            {showcase ? 'Run a server' : 'Manage API keys'} <ArrowRight size={14} />
           </Link>
         </aside>
         <main id="docs-content" className="docs-reading" key={current.id}>
