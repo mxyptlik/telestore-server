@@ -24,12 +24,17 @@ Configs that reproduce a known finding are kept on purpose: if a model of an old
 bug stops failing, the model no longer describes the behaviour it was written for.
 
 Requirements: Java 11+ and `tla2tools.jar` v1.8.0 (sha256
-`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`). CI downloads
+`9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1`). CI downloads
 and verifies the jar; locally `run_tlc.py` looks in `.tools/` next to or above the
 repository, or uses `--java/--jar`, `JAVA`/`TLA2TOOLS_JAR`.
 
+The TLA+ project sometimes replaces the v1.8.0 file (last on 2026-12-24), and the check
+then stops on purpose. Compare the new file with the digest on the official release, run
+the models with it, and only then change the sha256 here and in both workflows.
+
 Models by area: `upload/` (below), [`deletion/`](deletion/README.md) (trash, restore,
-purge) and [`sharing/`](sharing/README.md) (share links).
+purge), [`sharing/`](sharing/README.md) (share links) and
+[`session/`](session/README.md) (Telegram logins).
 
 ## upload/Chunks.tla - Stage 1 parallel chunk receipt and finalize
 

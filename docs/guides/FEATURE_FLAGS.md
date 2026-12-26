@@ -49,6 +49,7 @@ One flag defaults to **False** because it is new behaviour rather than a kill sw
 | Environment variable | What True does |
 | --- | --- |
 | FEATURE_SPLIT_UPLOADS | Stage 2 big files: stores large uploads as several Telegram messages (parts) and allows `UPLOAD_MAX_FILE_BYTES` above 2 GiB. Off, every upload is one message exactly as before; files already stored in parts stay readable. See [UPLOAD_CONFIGURATION_GUIDE.md](UPLOAD_CONFIGURATION_GUIDE.md) and [BIG_FILES_ROLLOUT.md](BIG_FILES_ROLLOUT.md). |
+| FEATURE_DOWNLOAD_LOGIN | Off by default. Large downloads use a second login to the same Telegram account, so they do not block uploads or each other. Off, they use the transfer login as before. See [SELF_HOSTING.md](SELF_HOSTING.md#optional-a-second-login-for-downloads). |
 
 Backup scheduling is disabled unless BACKUP_SCHEDULE_ENABLED=True. FEATURE_BACKUP_JOBS
 also gates the new replica runner. Channel monitoring is read-only; automatic legacy

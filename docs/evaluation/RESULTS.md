@@ -436,3 +436,13 @@ drill was repeated twice on one faster network, once with and once without `cryp
 `cryptg` is now required and `tests/core/test_telegram_encryption.py` fails without it. On Linux
 Telethon can use OpenSSL instead; the hosted image was not measured. These are laptop numbers, not a
 speed result for a hosted server.
+
+## Faster files, step 1: download login (2026-12-23)
+
+- Backend and SDK: 851 passed, 15 skipped, 0 failed (Windows, SQLite, `download_login` off except in its own tests).
+- `specs/session/DownloadLogin.tla`: 5 configs, all as expected (two pass, three deliberately broken designs are caught).
+- 5 hand-made code faults (no recheck before a quiet close, no file lock, connection never returned, missing login ignored, blocking queue on the shared loop): all caught by `tests/core/test_download_login.py`.
+- Found while building: a new login could not find a channel whose stored id lacks the `-100` prefix, so its first download would have failed. Fixed, with a test.
+- Not tested: real Telegram, Linux, PostgreSQL, and any speed gain.
+- `tools/live_transfer/download_login_drill.py` compares downloads with the login off and on. Its rehearsal (fake Telegram)
+  found that the first version waited in 20 ms steps when the reader was slow, which capped speed. Fixed, with a test. The live run is pending.

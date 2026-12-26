@@ -1,0 +1,69 @@
+# Telegram logins and downloads (docs/planning/FASTER-FILES.md, step 1). Format: README.md.
+# Design model: specs/session/DownloadLogin.tla.
+
+- id: INV-TGA-001
+  rule: >-
+    A Telegram session file is open in at most one process at a time.
+  area: uploads
+  tier: A
+  design:
+    - specs/session/DownloadLogin.tla#OneProcessPerLogin
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "Faster files 1, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-TGA-002
+  rule: >-
+    A login that is missing, signed out or revoked is given no new download:
+    the transfer login is used and the operator is told.
+  area: uploads
+  tier: B
+  design: []
+  monitor: null
+  added: "Faster files 1, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-DLD-001
+  rule: >-
+    Downloads that share a connection each return exactly the bytes that were
+    asked for, in order.
+  area: parts
+  tier: A
+  design:
+    - planned:docs/evaluation/BACKLOG.md
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "Faster files 1, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-DLD-003
+  rule: >-
+    A failed, slow or cancelled download never ends another download, and a
+    shared connection is never closed while a download uses it.
+  area: parts
+  tier: A
+  design:
+    - specs/session/DownloadLogin.tla#SharedConnectionStaysOpen
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "Faster files 1, 2026-12"
+  status: active
+  escapes: []
+
+- id: INV-DLD-004
+  rule: >-
+    With the download login working and one web process, a download never makes
+    an upload wait, or the reverse.
+  area: uploads
+  tier: A
+  design:
+    - specs/session/DownloadLogin.tla#DownloadNeverBlocksUpload
+  monitor: planned:docs/evaluation/BACKLOG.md
+  added: "Faster files 1, 2026-12"
+  status: active
+  escapes: []
+  note: >-
+    With several web processes, only one can use the download login. The others
+    fall back to the transfer login and raise the alert
+    download_login.used_by_another_process.

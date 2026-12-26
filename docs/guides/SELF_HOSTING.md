@@ -106,6 +106,16 @@ asyncio.run(authorize())
 
 Complete the phone/code and optional Telegram two-step verification in that terminal. This persists the deployment's Telegram session. Background imports, uploads and recovery use an existing authorized session and report when it needs reauthorization. Do not run two owner processes against that session directory or put session files in a Git repository/image.
 
+### Optional: a second login for downloads
+
+Files too large for a bot use the Telegram login above, which only one process can use at a time. A large download therefore makes large uploads and other large downloads wait. A second login to the **same account**, used only for downloads, removes that wait.
+
+1. In an interactive terminal on the web server's host, run `python manage.py telegram_download_login`. Telegram sends a code; type it there. The login is saved as `telestore_download_session.session` in `TELEGRAM_SESSION_DIR`. Protect it like the first one.
+2. Set `FEATURE_DOWNLOAD_LOGIN=True` and restart the web server.
+3. To test it later, stop the web server and run `python manage.py telegram_download_login --check`.
+
+Use one web process, the default in `deploy/gunicorn.conf.py`. If a second one starts, or the login stops working, downloads use the first login again and TeleStore records a `download_login.used_by_another_process` or `download_login.login_needed` alert. To undo, turn the feature off and restart. You can then sign the extra device out in Telegram under Settings > Devices.
+
 ## Start each process
 
 Load the same deployment environment and virtualenv in each process. These commands assume default queues and run in the directory containing manage.py:
