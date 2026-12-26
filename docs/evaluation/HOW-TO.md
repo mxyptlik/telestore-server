@@ -34,7 +34,7 @@ python -m pip install -r requirements.txt -r requirements-dev.txt -e './sdk/pyth
 # L1: ledger consistency and coverage table
 python tools/check_invariant_ledger.py            # --json for machine output, --strict to fail on warnings
 
-# L2: model checking (Java 11+ and tla2tools.jar v1.8.0; see specs/README.md)
+# L2: model checking (Java 11+ and tla2tools.jar v1.7.4; see specs/README.md)
 python tools/run_tlc.py                           # every model, compared with its EXPECT line
 python tools/run_tlc.py --only Chunks.cfg
 python tools/run_tlc.py --skip-nightly            # the CI set (skips "\* RUN: nightly" configs)
