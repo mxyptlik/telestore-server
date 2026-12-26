@@ -42,7 +42,8 @@ does not check them yet.
   transfer path for single-message files (`core/tasks.py`, `core/upload_execution.py`) still has none.
 - mutmut cannot run on native Windows (it needs `fork`), so Python mutation scores come from the nightly
   CI job. A local Windows run needs WSL with a Python that has `pip`/`venv`. The nightly mutmut jobs,
-  including the Stage 2 modules, have never run; their time and scores are unknown.
+  including the Stage 2 modules, crashed at the start until 2026-12-26 (see RESULTS.md); their time and
+  scores are still unknown.
   `tools/ast_mutation_sample.py` gives a local sample that is not comparable with mutmut's score.
 - `Parts.tla` limits (`specs/upload/README.md`): one crash, one failure, two workers, W up to 2; 3 parts are
   not combined with dedup or a corrupt chunk; liveness assumes a live worker keeps its lease.
