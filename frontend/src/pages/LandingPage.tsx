@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, ArrowDown, Code2, Folder, FileText, Plus } from 'lucide-react';
 import Brand from '../components/Brand';
 import { useAuth } from '../lib/auth';
+import { REPOSITORY_URL } from '../lib/project';
 import './landing-faq.css';
 const art = `${import.meta.env.BASE_URL}art/`;
 
@@ -70,20 +71,25 @@ function LandingFaq() {
 
 export default function LandingPage() {
   const { user } = useAuth();
-  const destination = user ? '/files/uploaded/' : '/auth/signup/';
+  return <LandingContent signedIn={Boolean(user)} />;
+}
+
+export function LandingContent({ signedIn: user = false }) {
+  const showcase = import.meta.env.MODE === 'pages';
+  const destination = showcase ? '/docs/?topic=self-host' : user ? '/files/uploaded/' : '/auth/signup/';
   return (
     <div className="ts-landing">
       <header className="ts-marketing-nav">
         <Brand />
         <nav aria-label="Product navigation">
-          <Link to="/files/uploaded/">Your files</Link>
+          {showcase ? <a href="#your-files">Features</a> : <Link to="/files/uploaded/">Your files</Link>}
           <Link to="/developers/">Developers</Link>
           <Link to="/docs/client-library/">Docs</Link>
         </nav>
         <div>
-          {!user && <Link to="/auth/login/">Log in</Link>}
+          {showcase ? <a href={REPOSITORY_URL}>GitHub</a> : !user && <Link to="/auth/login/">Log in</Link>}
           <Link className="ts-button" to={destination}>
-            {user ? 'Open TeleStore' : 'Get started'}
+            {showcase ? 'Self-host' : user ? 'Open TeleStore' : 'Get started'}
             <ArrowRight size={17} />
           </Link>
         </div>
@@ -105,7 +111,7 @@ export default function LandingPage() {
           </p>
           <div className="ts-hero-actions">
             <Link className="ts-button" to={destination}>
-              {user ? 'Open your storage' : 'Start storing'}
+              {showcase ? 'Self-host TeleStore' : user ? 'Open your storage' : 'Start storing'}
               <ArrowRight size={17} />
             </Link>
             <Link className="ts-button secondary" to="/developers/">
@@ -167,7 +173,7 @@ export default function LandingPage() {
               Everything where you expect it.
             </p>
             <Link to={destination}>
-              Explore your files
+              {showcase ? 'Run your own server' : 'Explore your files'}
               <ArrowRight size={17} />
             </Link>
           </div>
@@ -227,7 +233,7 @@ with TeleStoreClient(
             for your next idea.
           </h2>
           <Link className="ts-button" to={destination}>
-            {user ? 'Go to your files' : 'Create your account'}
+            {showcase ? 'Self-host TeleStore' : user ? 'Go to your files' : 'Create your account'}
             <ArrowRight size={17} />
           </Link>
         </section>
@@ -237,7 +243,7 @@ with TeleStoreClient(
         <span>Your files, everywhere.</span>
         <a href="#faq">FAQ</a>
         <Link to="/docs/client-library/">Documentation</Link>
-        <Link to="/auth/login/">Account</Link>
+        {showcase ? <a href={REPOSITORY_URL}>GitHub</a> : <Link to="/auth/login/">Account</Link>}
       </footer>
     </div>
   );
