@@ -33,7 +33,9 @@ from core.upload_execution import create_attempt_and_outbox, publish_outbox_entr
 from celery.result import AsyncResult
 from core.telegram_utils import (
     upload_file_to_telegram,
+    failure_kind,
     get_file_from_telegram,
+    telegram_get,
     stream_file_via_user_client,
     add_bots_to_channel,
     upload_file_via_user_client,
@@ -44,7 +46,7 @@ from core.telegram_utils import (
     delete_message_via_user_client,
     delete_message_via_bot,
 )
-import requests
+import requests  # noqa: F401  (tests replace files.views.requests.get)
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import now
@@ -152,7 +154,7 @@ def build_storage_stream_response(stored_file, byte_range, as_attachment, bot_ti
             request_kwargs['headers'] = {
                 'Range': f'bytes={byte_range.start}-{byte_range.end}',
             }
-        upstream = requests.get(file_url, **request_kwargs)
+        upstream = telegram_get(file_url, **request_kwargs)
         if not upstream.ok:
             upstream.close()
             raise RuntimeError('Storage provider unavailable')
@@ -1827,6 +1829,8 @@ def view_file(request, file_id):
         )
     
     except Exception as e:
+        logger.error('View from storage failed file=%s method=%s error=%s',
+                     stored_file.pk, resolve_upload_method(stored_file), failure_kind(e))
         return JsonResponse({
             "error": "Unable to retrieve file from storage",
             "status": "error"
@@ -1885,6 +1889,8 @@ def download_file(request, file_id):
     except ChatNotFoundError as e:
         return HttpResponseServerError('Storage channel unavailable')
     except Exception as e:
+        logger.error('Download from storage failed file=%s method=%s error=%s',
+                     stored_file.pk, resolve_upload_method(stored_file), failure_kind(e))
         return HttpResponseServerError('Unable to download file from storage')
 
 

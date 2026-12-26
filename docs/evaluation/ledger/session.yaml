@@ -67,3 +67,22 @@
     With several web processes, only one can use the download login. The others
     fall back to the transfer login and raise the alert
     download_login.used_by_another_process.
+
+- id: INV-DLD-005
+  rule: >-
+    A connection to Telegram that is dropped before any reply is tried again,
+    at most twice, so it does not fail a small-file download. A download that
+    still fails records why, without the bot token or the file name.
+  area: uploads
+  tier: B
+  design: []
+  monitor: null
+  added: "First hosted copy, 2026-12"
+  status: active
+  escapes:
+    - >-
+      2026-12-26, hosted test copy: 2 of 98 downloads answered HTTP 500 after
+      Telegram's side reset the connection, and no reason was logged.
+  note: >-
+    Covers files read through the bot. A connection lost after the reply starts
+    ends that download early, as before; the SDK's resume=True continues it.

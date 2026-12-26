@@ -502,11 +502,43 @@ def upload_file_to_telegram(file_path, mime_type, bot_token, chat_id, operation_
     return file_id, message_id
 
 
+# Pauses before repeating a read whose connection to Telegram was dropped.
+TELEGRAM_READ_RETRY_DELAYS = (0.2, 0.8)
+
+
+def telegram_get(url, **kwargs):
+    """GET from Telegram, repeating a dropped connection.
+
+    Only for reads: a send must not be repeated blindly. Slow answers are not
+    repeated, so a caller never waits for several full timeouts. The URL holds
+    the bot token, so neither it nor the exception text is logged.
+    """
+    for delay in (*TELEGRAM_READ_RETRY_DELAYS, None):
+        try:
+            return requests.get(url, **kwargs)
+        except requests.Timeout:
+            raise
+        except requests.ConnectionError as error:
+            if delay is None:
+                raise
+            logger.warning('Telegram connection dropped (%s); trying again', failure_kind(error))
+            time.sleep(delay)
+
+
+def failure_kind(error):
+    """Name an exception and its causes without its text, which may hold a bot token."""
+    names = []
+    while error is not None and len(names) < 6:
+        names.append(type(error).__name__)
+        error = error.__cause__ or error.__context__
+    return ' < '.join(names)
+
+
 def get_file_from_telegram(file_id, bot_token):
     """Get a file URL from Telegram using a bot"""
     url = telegram_bot_api_url(bot_token, 'getFile')
     params = {"file_id": file_id}
-    response = requests.get(url, params=params, timeout=TELEGRAM_HTTP_TIMEOUT)
+    response = telegram_get(url, params=params, timeout=TELEGRAM_HTTP_TIMEOUT)
     _raise_for_telegram_response(response)
     result = response.json()
     file_path = result["result"]["file_path"]
