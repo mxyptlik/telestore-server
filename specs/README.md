@@ -29,7 +29,8 @@ and verifies the jar; locally `run_tlc.py` looks in `.tools/` next to or above t
 repository, or uses `--java/--jar`, `JAVA`/`TLA2TOOLS_JAR`.
 
 Models by area: `upload/` (below), [`deletion/`](deletion/README.md) (trash, restore,
-purge) and [`sharing/`](sharing/README.md) (share links).
+purge), [`sharing/`](sharing/README.md) (share links) and
+[`session/`](session/README.md) (Telegram logins).
 
 ## upload/Chunks.tla - Stage 1 parallel chunk receipt and finalize
 

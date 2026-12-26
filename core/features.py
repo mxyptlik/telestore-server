@@ -37,6 +37,8 @@ FEATURES = {
     'operational_alerts': Feature('Persist and optionally deliver superadmin operational alerts.'),
     'split_uploads': Feature('Stage 2: store large uploads as several Telegram messages (parts), '
                              'allowing files above 2 GiB up to UPLOAD_MAX_FILE_BYTES.', default=False),
+    'download_login': Feature('Large downloads use their own Telegram login, so they do not block uploads or '
+                              'each other. Needs `manage.py telegram_download_login` first.', default=False),
 }
 
 

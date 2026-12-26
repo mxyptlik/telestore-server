@@ -18,6 +18,8 @@ import random
 from django.conf import settings
 from django.core.cache import cache
 
+from .download_login import DownloadLoginUnavailable, get_owner, login_rejected, report_unavailable
+
 
 class TelegramSendOutcomeUnknown(Exception):
     """The provider may have accepted the document; a resend could duplicate it."""
@@ -155,11 +157,15 @@ _session_dir = os.path.dirname(SESSION_NAME)
 if _session_dir and not os.path.exists(_session_dir):
     os.makedirs(_session_dir, exist_ok=True)
 
-async def get_user_client(*, interactive=False):
-    """Create the sole active client for the shared Telethon session."""
+async def get_user_client(*, interactive=False, session_name=None, lock_timeout=None):
+    """Create the sole active client for one Telethon session file.
+
+    The default is the transfer login; core/download_login.py passes its own.
+    """
+    session_name = session_name or SESSION_NAME
     session_lock = SessionFileLock(
-        f"{SESSION_NAME}.owner.lock",
-        USER_SESSION_LOCK_TIMEOUT,
+        f"{session_name}.owner.lock",
+        USER_SESSION_LOCK_TIMEOUT if lock_timeout is None else lock_timeout,
     )
     stopped = threading.Event()
     acquisition = asyncio.create_task(asyncio.to_thread(session_lock.acquire, stopped))
@@ -178,7 +184,7 @@ async def get_user_client(*, interactive=False):
         for attempt in range(max_retries):
             client = None
             try:
-                client: Any = TelegramClient(SESSION_NAME, API_ID, API_HASH)
+                client: Any = TelegramClient(session_name, API_ID, API_HASH)
                 if interactive:
                     await client.start(phone=USER_PHONE)
                 else:
@@ -891,7 +897,7 @@ class TelegramDownloadStream:
 
     _END = object()
 
-    def __init__(self, message_id, chat_id, file_size, offset=0, length=None, chunk_size=None):
+    def __init__(self, message_id, chat_id, file_size, offset=0, length=None, chunk_size=None, owner=None):
         self.message_id = message_id
         self.chat_id = chat_id
         self.file_size = file_size
@@ -905,12 +911,22 @@ class TelegramDownloadStream:
         self._ready = threading.Event()
         self._stopped = threading.Event()
         self._startup_error = None
-        self._thread = threading.Thread(target=self._run, daemon=True, name="telegram-download")
+        # With an owner (core/download_login.py) the producer runs on the shared
+        # connection's event loop, where nothing may block; otherwise it has its
+        # own thread, loop and client.
+        self._owner = owner
+        self._thread = None if owner else threading.Thread(
+            target=self._run, daemon=True, name="telegram-download",
+        )
         self._producer_loop = None
         self._producer_task = None
+        self._space = None
 
     def start(self):
-        self._thread.start()
+        if self._owner:
+            self._owner.submit(self._produce)
+        else:
+            self._thread.start()
         if not self._ready.wait(DOWNLOAD_START_TIMEOUT):
             self.close()
             raise TimeoutError("Storage provider did not start the download in time")
@@ -931,6 +947,7 @@ class TelegramDownloadStream:
                 raise TimeoutError("Storage provider stopped delivering download data")
             try:
                 item = self._items.get(timeout=min(remaining, 0.25))
+                self._wake_producer()
                 break
             except queue.Empty:
                 continue
@@ -947,6 +964,7 @@ class TelegramDownloadStream:
     def close(self):
         was_stopped = self._stopped.is_set()
         self._stopped.set()
+        self._wake_producer()
         loop, task = self._producer_loop, self._producer_task
         if not was_stopped and loop is not None and task is not None and not task.done():
             def cancel_producer():
@@ -958,7 +976,7 @@ class TelegramDownloadStream:
                 loop.call_soon_threadsafe(cancel_producer)
             except RuntimeError:
                 pass  # Producer already closed its loop.
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+        if self._thread is not None and self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=1)
 
     def _put(self, item):
@@ -970,21 +988,60 @@ class TelegramDownloadStream:
                 continue
         return False
 
+    async def _emit(self, item):
+        """_put() for the shared event loop: waits without blocking other downloads."""
+        if not self._owner:
+            return self._put(item)
+        while not self._stopped.is_set():
+            try:
+                self._items.put_nowait(item)
+                return True
+            except queue.Full:
+                self._space.clear()
+                if self._items.full():  # the reader may have taken one just before clear()
+                    await self._space.wait()
+        return False
+
+    def _wake_producer(self):
+        """The reader took an item: let a producer on the shared event loop continue."""
+        if self._owner and self._space is not None:
+            try:
+                self._producer_loop.call_soon_threadsafe(self._space.set)
+            except RuntimeError:
+                pass  # The owner has shut down.
+
+    async def _release(self, client, chunks, error):
+        if not self._owner:
+            await disconnect_client(client)
+            return
+        try:
+            # Hand back Telethon's per-datacentre sender; the client stays open.
+            close = getattr(chunks, "close", None) or getattr(chunks, "aclose", None)
+            if close is not None:
+                await close()
+        except Exception as exc:
+            logger.debug("Telegram download iterator cleanup error_type=%s", type(exc).__name__)
+        finally:
+            self._owner.give_back(rejected=error is not None and login_rejected(error))
+
     def _run(self):
         asyncio.run(self._produce())
 
     async def _produce(self):
         self._producer_loop = asyncio.get_running_loop()
+        self._space = asyncio.Event()
         self._producer_task = asyncio.current_task()
         if self._stopped.is_set():
             return
         client = None
+        chunks = None
+        failure = None
         stream_started = False
         bytes_streamed = 0
         error_name = None
         started_at = time.monotonic()
         try:
-            client = await get_user_client()
+            client = await (self._owner.borrow() if self._owner else get_user_client())
             channel_id = int(self.chat_id)
             if not str(channel_id).startswith("-100"):
                 channel_id = int(f"-100{channel_id}")
@@ -995,7 +1052,8 @@ class TelegramDownloadStream:
                 channel = next(
                     (
                         dialog.entity for dialog in dialogs
-                        if dialog.id == int(self.chat_id) or str(dialog.id) == str(self.chat_id)
+                        # Stored ids may lack the -100 prefix that dialog ids carry.
+                        if dialog.id in (int(self.chat_id), channel_id)
                     ),
                     None,
                 )
@@ -1013,16 +1071,17 @@ class TelegramDownloadStream:
             self._ready.set()
             stream_started = True
             remaining = self.length if self.length is not None else max(0, self.file_size - self.offset)
-            async for chunk in client.iter_download(
+            chunks = client.iter_download(
                 message.media,
                 offset=self.offset,
                 request_size=self.chunk_size,
                 file_size=self.file_size,
-            ):
+            )
+            async for chunk in chunks:
                 if self._stopped.is_set() or remaining == 0:
                     break
                 chunk = chunk[:remaining]
-                if chunk and not self._put(bytes(chunk)):
+                if chunk and not await self._emit(bytes(chunk)):
                     break
                 bytes_streamed += len(chunk)
                 remaining -= len(chunk)
@@ -1034,16 +1093,20 @@ class TelegramDownloadStream:
             pass
         except Exception as exc:
             error_name = type(exc).__name__
+            failure = exc
             if not stream_started:
-                self._startup_error = exc
+                if self._owner and login_rejected(exc):
+                    self._startup_error = DownloadLoginUnavailable('login_needed')
+                else:
+                    self._startup_error = exc
                 self._ready.set()
             else:
-                self._put(_DownloadFailure(exc))
+                await self._emit(_DownloadFailure(exc))
         finally:
             self._producer_task = None
             if client is not None:
                 try:
-                    await disconnect_client(client)
+                    await self._release(client, chunks, failure)
                 except Exception as exc:
                     logger.warning("Telegram download cleanup failed error_type=%s", type(exc).__name__)
             logger.info(
@@ -1054,19 +1117,29 @@ class TelegramDownloadStream:
                 error_name,
             )
             self._ready.set()
-            self._put(self._END)
+            await self._emit(self._END)
 
 
 def stream_file_via_user_client(message_id, chat_id, file_size, offset=0, length=None, chunk_size=None):
     """Return a bounded-memory iterable over a Telegram message's media bytes."""
-    return TelegramDownloadStream(
-        message_id=message_id,
-        chat_id=chat_id,
-        file_size=file_size,
-        offset=offset,
-        length=length,
-        chunk_size=chunk_size,
-    ).start()
+    def start(owner):
+        return TelegramDownloadStream(
+            message_id=message_id,
+            chat_id=chat_id,
+            file_size=file_size,
+            offset=offset,
+            length=length,
+            chunk_size=chunk_size,
+            owner=owner,
+        ).start()
+
+    owner = get_owner()
+    if owner is not None:
+        try:
+            return start(owner)
+        except DownloadLoginUnavailable as exc:
+            report_unavailable(exc.reason)
+    return start(None)
 
 async def forward_message_via_user_client_async(message_id, from_chat_id, to_chat_id):
     """Forward a message from one channel to another using the user client"""

@@ -56,6 +56,7 @@ CELERY_BROKER_URL = 'memory://'
 CELERY_RESULT_BACKEND = 'cache+memory://'
 TELEGRAM_SESSION_DIR = _runtime.name
 TELEGRAM_SESSION_NAME = os.path.join(_runtime.name, 'test-session')
+TELEGRAM_DOWNLOAD_SESSION_NAME = os.path.join(_runtime.name, 'test-download-session')
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 CELERY_TASK_ALWAYS_EAGER = True
 CELERY_TASK_EAGER_PROPAGATES = True

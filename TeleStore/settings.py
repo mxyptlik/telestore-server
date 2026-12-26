@@ -200,6 +200,12 @@ OPERATIONAL_ALERT_HTTP_TIMEOUT = config('OPERATIONAL_ALERT_HTTP_TIMEOUT', defaul
 # Session storage for Telethon (use a persistent volume path in production)
 TELEGRAM_SESSION_DIR = config('TELEGRAM_SESSION_DIR', default=str(BASE_DIR))
 TELEGRAM_SESSION_NAME = os.path.join(TELEGRAM_SESSION_DIR, 'telestore_session')
+# Second login to the same account, used by the web process for downloads when
+# the download_login feature is on (core/download_login.py).
+TELEGRAM_DOWNLOAD_SESSION_NAME = os.path.join(TELEGRAM_SESSION_DIR, 'telestore_download_session')
+TELEGRAM_DOWNLOAD_KEEP_OPEN_SECONDS = config('TELEGRAM_DOWNLOAD_KEEP_OPEN_SECONDS', default=300, cast=float)
+if TELEGRAM_DOWNLOAD_KEEP_OPEN_SECONDS < 0:
+    raise ValueError('TELEGRAM_DOWNLOAD_KEEP_OPEN_SECONDS must not be negative')
 TELEGRAM_USER_SESSION_LOCK_TIMEOUT = config('TELEGRAM_USER_SESSION_LOCK_TIMEOUT', default=600, cast=float)
 TELEGRAM_DOWNLOAD_CHUNK_SIZE = config('TELEGRAM_DOWNLOAD_CHUNK_SIZE', default=524288, cast=int)
 TELEGRAM_DOWNLOAD_START_TIMEOUT = config('TELEGRAM_DOWNLOAD_START_TIMEOUT', default=30, cast=float)

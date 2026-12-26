@@ -19,6 +19,7 @@ does not check them yet.
 | INV-CMP-001 | A wire contract is checked by transcript replay (L6), not a model. Owner to confirm "design n/a" so the ledger can say so explicitly. | Stage E follow-up |
 | INV-CHK-009 | A lock-protected counter in one process (`files/upload_slots.py`), tested with real threads. Owner to confirm "design n/a". | Stage E follow-up |
 | INV-CHK-005 | Covered by L6 transcripts; the legacy sequential protocol is the same wire contract as INV-CMP-001. Owner to confirm "design n/a". | Stage E follow-up |
+| INV-DLD-001 | Byte order is a sequential property, tested with real streams. A model is worth writing when several pieces are fetched at once (FASTER-FILES.md, step 3) | Faster files 3 |
 
 ## Production monitors (L9) still to write
 
@@ -28,6 +29,9 @@ does not check them yet.
 | INV-SHR-001 | Count served downloads whose share token is expired/revoked at serve time (should be 0; needs a counter in the share view) | Control Center (7a) |
 | INV-CMP-001 | Track SDK `User-Agent` versions and their 4xx/5xx rates; alert when a released SDK version's error rate rises | Control Center (7a) |
 | INV-CHK-005 | Same SDK-version error-rate monitor, filtered to resumable endpoints | Control Center (7a) |
+| INV-TGA-001 | Telegram reports a session used twice (`AuthKeyDuplicatedError`); today it raises the alert `download_login.login_needed`. Count it separately | Control Center (7a) |
+| INV-DLD-001, INV-DLD-003 | Count downloads that end early or with an error, by cause | Control Center (7a) |
+| INV-DLD-004 | Record how long uploads and downloads wait for a login; alert when a download waited behind an upload or the reverse. Today a fallback raises an alert | Control Center (7a) |
 
 ## Other open items
 
