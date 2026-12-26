@@ -23,14 +23,16 @@ Each `.cfg` starts with `\* EXPECT: pass` or `\* EXPECT: violation <Property>`.
 Configs that reproduce a known finding are kept on purpose: if a model of an old
 bug stops failing, the model no longer describes the behaviour it was written for.
 
-Requirements: Java 11+ and `tla2tools.jar` v1.8.0 (sha256
-`9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1`). CI downloads
+Requirements: Java 11+ and `tla2tools.jar` v1.7.4 (sha256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). CI downloads
 and verifies the jar; locally `run_tlc.py` looks in `.tools/` next to or above the
 repository, or uses `--java/--jar`, `JAVA`/`TLA2TOOLS_JAR`.
 
-The TLA+ project sometimes replaces the v1.8.0 file (last on 2026-12-24), and the check
-then stops on purpose. Compare the new file with the digest on the official release, run
-the models with it, and only then change the sha256 here and in both workflows.
+Stay on v1.7.4: its file has not changed since 2024-08-08. The TLA+ project keeps replacing
+the v1.8.0 file (twice in the week of 2026-12-20), which stops CI at the sha256 check. To
+change version, compare the file with the digest on the official release, run every model
+with it, and update the sha256 here and in both workflows together. A newer jar also works
+locally; it may leave ignored `*_TTrace_*` files next to a model that finds a violation.
 
 Models by area: `upload/` (below), [`deletion/`](deletion/README.md) (trash, restore,
 purge), [`sharing/`](sharing/README.md) (share links) and

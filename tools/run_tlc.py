@@ -92,6 +92,17 @@ def models(only: list[str], skip_nightly: bool = False, root: Path = ROOT) -> li
     return pairs
 
 
+def temporal_properties(cfg_text: str) -> list[str]:
+    """Names listed under PROPERTY or PROPERTIES in a .cfg."""
+    names, listing = [], False
+    for token in re.sub(r'\\\*.*', '', cfg_text).split():
+        if token.isupper() and len(token) > 3:  # a cfg keyword such as PROPERTY or CHECK_DEADLOCK
+            listing = token in ('PROPERTY', 'PROPERTIES')
+        elif listing:
+            names.append(token)
+    return names
+
+
 def parse(output: str) -> dict:
     result: dict = {'outcome': 'error', 'violated': None}
     if 'Model checking completed. No error has been found.' in output:
@@ -126,7 +137,7 @@ def run_model(java: str, jar: Path, spec: Path, cfg: Path, workers: str,
     expected = ('pass', None) if declared.group(1) == 'pass' else ('violation', declared.group(2))
     with tempfile.TemporaryDirectory(prefix='tlc-') as metadir:
         command = [java, *([f'-Xmx{heap}'] if heap else []), '-XX:+UseParallelGC', '-cp', str(jar), 'tlc2.TLC', '-workers', workers,
-                   '-noGenerateSpecTE', '-metadir', metadir, '-config', cfg.name, spec.name]
+                   '-metadir', metadir, '-config', cfg.name, spec.name]
         started = time.monotonic()
         timed_out = False
         # A file, not a pipe, so the progress lines survive a timeout.
@@ -140,6 +151,10 @@ def run_model(java: str, jar: Path, spec: Path, cfg: Path, workers: str,
             output = log.read()
         elapsed = round(time.monotonic() - started, 1)
     result = parse(output)
+    # TLC 1.7.4 does not name a violated temporal property. With only one in the
+    # config there is no doubt which; with more, the result stays '<temporal>'.
+    if result['violated'] == '<temporal>' and len(names := temporal_properties(text)) == 1:
+        result['violated'] = names[0]
     if timed_out and result['outcome'] == 'error':
         result['outcome'] = 'incomplete'
     ok = (result['outcome'], result['violated']) == expected

@@ -58,11 +58,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Download and verify tla2tools.jar v1.8.0
+      - name: Download and verify tla2tools.jar v1.7.4
         run: |
           mkdir -p .tools
-          curl -fsSL -o .tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-          echo "9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1  .tools/tla2tools.jar" | sha256sum --check
+          curl -fsSL -o .tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  .tools/tla2tools.jar" | sha256sum --check
       - run: python tools/run_tlc.py --java java --jar .tools/tla2tools.jar --heap 4g --timeout 3600 --json tlc-results.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

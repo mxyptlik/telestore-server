@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from tools import run_tlc
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,3 +82,19 @@ def test_every_split_upload_guard_has_an_ablation_that_must_fail():
             expected[bug] = run_tlc.EXPECT.search(text).group(1)
     assert set(expected) == bugs
     assert {bug for bug, outcome in expected.items() if outcome == 'pass'} == {'no_lease_check'}
+
+
+@pytest.mark.parametrize('properties, violated, ok', [
+    ('PROPERTY Done\nCHECK_DEADLOCK FALSE\n', 'Done', True),
+    ('PROPERTY\n    Other \\* not Done\nCHECK_DEADLOCK FALSE\n', 'Other', False),
+    ('PROPERTIES\n    Done\n    Other\nCHECK_DEADLOCK FALSE\n', '<temporal>', False),
+])
+def test_an_unnamed_temporal_violation_is_named_only_when_there_is_no_doubt(
+        tmp_path, monkeypatch, properties, violated, ok):
+    write(tmp_path, 'specs/a/Foo.tla', '')
+    write(tmp_path, 'specs/a/Foo.cfg', '\\* EXPECT: violation Done\nINVARIANTS\n    TypeOK\n' + properties)
+    monkeypatch.setattr(run_tlc, 'ROOT', tmp_path)
+    monkeypatch.setattr(run_tlc.subprocess, 'run',
+                        lambda command, *, stdout, **_: stdout.write('Error: Temporal properties were violated.\n'))
+    record = run_tlc.run_model('java', Path('x.jar'), tmp_path / 'specs/a/Foo.tla', tmp_path / 'specs/a/Foo.cfg', 'auto')
+    assert (record['violated'], record['ok']) == (violated, ok)
