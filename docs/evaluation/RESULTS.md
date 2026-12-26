@@ -381,7 +381,10 @@ makes it fail, naming the point.
 ### L7: mutation testing
 
 `files/parts/` (all modules but the Telegram transport) is now in mutmut's configuration, one
-nightly job per group. **Those jobs have not run yet, so there is no mutmut score.**
+nightly job per group. **There is no mutmut score yet.** The first four nightly runs
+(2026-12-23 to 2026-12-26) stopped before testing any of the 3,970 mutants: `conftest.py`
+was missing from mutmut's copy of the project, so Django had no settings, and the job
+reported this as a score of 0%. The file is now copied, and a run that tests nothing says so.
 A local sample with `tools/ast_mutation_sample.py` was started but its results were not
 recorded before the session ended, so no Stage 2 mutation number is claimed here.
 

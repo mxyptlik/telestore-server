@@ -6,7 +6,8 @@
 
 Score = (killed + timeout) / (killed + timeout + survived + no_tests). Mutants
 with no covering test count against the score: an untested line is a gap, not
-a neutral result. Exits 1 below the bar.
+a neutral result. Exits 1 below the bar, and 2 if no mutant was tested at all
+(mutmut stopped before it started, so there is no score to report).
 """
 from __future__ import annotations
 
@@ -35,6 +36,10 @@ def main(argv=None) -> int:
         subprocess.run(['mutmut', 'export-cicd-stats'], check=True)
     stats = json.loads(args.stats.read_text(encoding='utf-8'))
     value, detected, considered = score(stats)
+    if not considered:
+        print(f'no score: none of the {stats.get("total", 0)} mutants was tested. '
+              'mutmut stopped early; read the output of "mutmut run" for the reason.')
+        return 2
     print(f'mutation score {value:.1f}% ({detected}/{considered} detected); bar {args.min:.0f}%')
     print(json.dumps(stats, sort_keys=True))
     return 0 if value >= args.min else 1
