@@ -1,6 +1,8 @@
 """The nightly mutation job must really test something (docs/evaluation/PHILOSOPHY.md, L7)."""
 import configparser
+import importlib
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,23 @@ def test_mutmut_copy_has_the_files_its_tests_need():
     copied = config['mutmut']['also_copy'].split()
     assert 'conftest.py' in copied
     assert [path for path in copied if not (ROOT / path).exists()] == []
+
+
+def test_every_mutated_module_has_the_name_its_tests_import():
+    # mutmut turns the path of a module into its name and matches that with the name the
+    # tests imported. When they differ, every mutant counts as "no tests" (adaptive.py
+    # did, in the run of 2026-12-26).
+    config = configparser.ConfigParser()
+    config.read(ROOT / 'setup.cfg', encoding='utf-8')
+    sdk = tomllib.loads((ROOT / 'sdk/python/pyproject.toml').read_text(encoding='utf-8'))['tool']['mutmut']
+    setups = [(ROOT, config['mutmut']['paths_to_mutate'].split(),
+               config['mutmut']['pytest_add_cli_args_test_selection'].split()),
+              (ROOT / 'sdk/python', sdk['source_paths'], sdk['pytest_add_cli_args_test_selection'])]
+    for folder, modules, tests in setups:
+        assert [path for path in modules + tests if not (folder / path).is_file()] == []
+        for path in modules:
+            importlib.import_module(path.removesuffix('.py').replace('/', '.'))
+            assert folder != ROOT or not path.startswith('sdk/')
 
 
 @pytest.mark.parametrize('stats, code, message', [

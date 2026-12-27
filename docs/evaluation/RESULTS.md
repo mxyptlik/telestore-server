@@ -163,7 +163,7 @@ Bar: 70% of mutants detected (PHILOSOPHY.md section 6). Score = (killed + timed 
 |---|---|---|---|---|
 | `frontend/src/lib/adaptiveUpload.ts` | Stryker 10.2.0 (`npx stryker run`) | 260 | first run **90.0%** (217 killed, 17 timed out, 26 survived); after the new tests **97.7%** (229 killed, 25 timed out, 6 survived) | above the bar |
 | `sdk/python/telestore/adaptive.py` | ad-hoc AST mutator (see below), **not mutmut** | 156 | first pass 89.7% (140 of 156); after the new tests **93.6%** (146 of 156) | above the bar, with the caveat below |
-| `files/parallel_chunks.py` | mutmut 3.10.0 (nightly CI only) | not run | **no score yet** | the nightly `mutation-python` job will produce the first number |
+| `files/parallel_chunks.py` | mutmut 3.10.0 (nightly CI only) | 330 | **82.4%** (272 killed, 58 survived), run of 2026-12-26 | above the bar |
 
 **Why there is no mutmut number.** mutmut 3 needs `fork`, which native Windows
 lacks, and the WSL distribution on this machine has neither `pip` nor `venv` and
@@ -261,9 +261,9 @@ for this log (none affects product code; all fixed on this branch):
 - **Crash tests simulate a crash by raising at a crashpoint** in one process, then
   "restarting" by continuing with fresh requests. They do not kill a real process
   mid-`fsync`, and do not cover torn writes inside one `write` call.
-- **No Python mutation score from mutmut yet** (see L7). The SDK controller number
-  comes from an ad-hoc mutator, and `files/parallel_chunks.py`, the Tier A module,
-  has no mutation score at all until the nightly job runs.
+- **`adaptive.py` has no mutmut score** (see L7): its number comes from an ad-hoc
+  mutator, and mutmut cannot link its tests to it yet. `files/parts/views.py` and
+  `files/parts/pipeline.py` are below the 70% bar.
 - **Ledger layer percentages count tagged tests only.** The roughly 600 older
   example tests are not tagged with rule IDs, so L3 coverage is understated. Seed
   rules outside uploads (access, sharing, deletion, compatibility) have one
@@ -381,12 +381,47 @@ makes it fail, naming the point.
 ### L7: mutation testing
 
 `files/parts/` (all modules but the Telegram transport) is now in mutmut's configuration, one
-nightly job per group. **There is no mutmut score yet.** The first four nightly runs
-(2026-12-23 to 2026-12-26) stopped before testing any of the 3,970 mutants: `conftest.py`
-was missing from mutmut's copy of the project, so Django had no settings, and the job
-reported this as a score of 0%. The file is now copied, and a run that tests nothing says so.
-A local sample with `tools/ast_mutation_sample.py` was started but its results were not
-recorded before the session ended, so no Stage 2 mutation number is claimed here.
+nightly job per group. The first four nightly runs (2026-12-23 to 2026-12-26) stopped before
+testing any of the 3,970 mutants, because `conftest.py` was missing from mutmut's copy of the
+project. The first real scores come from a manual run on 2026-12-26
+([run 52015291304](https://github.com/mxyptlik/telestore-server/actions/runs/52015291304), commit
+`35e7003`, mutmut 3.10.0, bar 70%):
+
+| Group | Score | Killed + timed out | Survived | No tests | Job time |
+|---|---|---|---|---|---|
+| `stage1` (`parallel_chunks.py`, SDK `adaptive.py`) | 38.3%, **not a fair number** (see below) | 272 of 711 | 58 | 381 | 12 min |
+| `parts-pipeline` | **56.7%**, below the bar | 839 of 1,479 | 602 | 38 | 79 min |
+| `parts-hashing-views` | **50.5%**, below the bar | 558 of 1,104 (6 more crashed the interpreter and are not counted) | 404 | 142 | 130 min |
+| `parts-other` | **70.9%**, just above the bar | 475 of 670 | 195 | 0 | 17 min |
+
+**`stage1` is mismeasured.** All 381 mutants without tests are in `adaptive.py`, in every one of its
+functions. mutmut names a mutant after its file path (`sdk.python.telestore.adaptive`), but the
+tests import `telestore.adaptive`, so it finds no test for any of them. `parallel_chunks.py` alone
+scores 82.4% (272 of 330). `adaptive.py` still has no mutmut score. It now has its own setup in
+`sdk/python/pyproject.toml` and its own job, run from that folder, where both names are the same.
+
+**Per file, `parts-hashing-views` splits in two.** `views.py` scores 37.0% (229 of 619) and is the
+real gap. `hashing.py` scores 67.8% (329 of 485); 66 of its 104 mutants without tests are in the two
+functions that load OpenSSL when the module is imported, before mutmut links calls to tests.
+
+**Weakest functions** (survived + no tests, of all mutants): `views.receipt_request` 176 of 221,
+`pipeline.recover_part` 104 of 155, `pipeline.finalize` 68 of 141, `views.complete` 65 of 99,
+`pipeline.pump` 55 of 117, `views.payload` 42 of 89, `pipeline.message_references` 40 of 78,
+`pipeline.cleanup_abandoned` 39 of 64, `views.discard` 38 of 38, `hashing._python_update` 38 of 38.
+A survivor is a change that no selected test noticed. It is not a known bug, and some survivors only
+change message texts. `tests/operations/test_part_retry.py` (24 tests of the pipeline) is not in
+mutmut's test selection, so the pipeline score may be lower than the whole suite deserves.
+
+**Tests added for these gaps (2026-12-27; no new mutmut score yet).** `test_parts_requests.py`
+(receipts, refusals, cancelling, completing), `test_parts_recovery.py` (every pipeline action on its
+own) and `test_parts_hashing.py` (both SHA-256 paths against hashlib). The last one was named in
+`hashing.py` but had never been written. They found no defect in the application. Those three files and
+`test_part_retry.py` are now in mutmut's selection. A local in-process sample (AST mutations, changed
+strings and `keyword=None`; **not mutmut**, and only indicative) caught 79 of 80 mutants in `views.py`
+with `test_parts_requests.py` alone, and 30 of 35 in `pipeline.py` with the recovery, flow and
+counterexample tests. As a control, the unchanged functions, recompiled the same way, passed. The
+missed one in `views.py` now has a check. Of the five in `pipeline.py`, two rename a crashpoint, two
+return None instead of a false value, and one turns a retry delay of 0 seconds into 1.
 
 ### L9: production monitors
 

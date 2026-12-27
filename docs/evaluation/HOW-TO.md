@@ -15,7 +15,7 @@ evidence log (what was run and what it found) is [RESULTS.md](RESULTS.md).
 | L4 Properties | Hypothesis state machine and properties; fast-check | `tests/files/test_eval_chunk_machine.py`, `tests/files/test_parts_state_machine.py`, `sdk/python/tests/test_eval_adaptive_properties.py`, `frontend/tests/evaluation/` |
 | L5 Faults | Crashpoints, crash-everywhere helper, fake Telegram, cross-stage coverage | `core/crashpoints.py`, `tests/support/faults.py`, `tests/support/fake_telegram.py`, `tests/files/test_eval_chunk_faults.py`, `tests/files/test_parts_crashpoints.py`, `tests/evaluation/test_crashpoint_coverage.py` |
 | L6 Compatibility | Recorded SDK transcripts, replayed every run | `tests/support/sdk_transcripts.py`, `tests/support/transcripts/`, `tests/evaluation/test_sdk_transcripts.py` |
-| L7 Test the tests | Mutation testing (nightly) | `setup.cfg` (mutmut), `frontend/stryker.config.json`, `tools/mutation_score.py`, `tools/ast_mutation_sample.py` (local stand-in) |
+| L7 Test the tests | Mutation testing (nightly; upload controllers and chunk protocol also on pull requests) | `setup.cfg` (mutmut), `frontend/stryker.config.json`, `tools/mutation_score.py`, `tools/ast_mutation_sample.py` (local stand-in) |
 | L9 Production | Invariant monitors, command and schedule | `core/invariant_monitors.py` (registry), `<app>/invariant_monitors.py`, `python manage.py check_invariants`, Celery beat `check-invariants` (every `INVARIANT_MONITOR_INTERVAL_SECONDS`, default 900) |
 | Backlog | Planned models and monitors | `docs/evaluation/BACKLOG.md` |
 
@@ -54,6 +54,7 @@ HYPOTHESIS_PROFILE=nightly python -m pytest tests/files/test_eval_chunk_machine.
 # L7 mutation testing
 python -m pip install -r requirements-mutation.txt    # second step, separate environment: replaces the pinned click
 mutmut run && python tools/mutation_score.py --mutmut --min 70    # Linux/macOS/WSL
+(cd sdk/python && mutmut run && python ../../tools/mutation_score.py --mutmut --min 70)   # the SDK's controller
 (cd frontend && npx stryker run)                                  # any OS
 python tools/ast_mutation_sample.py files/parts/layout.py --tests tests/files/test_parts_reads.py   # Windows; not a mutmut score
 
