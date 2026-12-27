@@ -61,3 +61,16 @@ addopts = "--import-mode=importlib"
 # Registered here rather than in a tests/conftest.py: from the repository root a
 # conftest would load this "tests" package first and hide the root tests.support.
 markers = ["invariant(id): test checks the Invariant Ledger rule with this ID"]
+
+# Mutation testing of the upload controller (see setup.cfg at the repository root).
+# Run "mutmut run" in this folder, so the module is named telestore.adaptive.
+[tool.mutmut]
+source_paths = ["telestore/adaptive.py"]
+also_copy = ["telestore/"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_adaptive.py",
+    "tests/test_eval_adaptive_edges.py",
+    "tests/test_eval_adaptive_properties.py",
+    "tests/test_parallel_upload.py",
+    "tests/test_split_upload.py",
+]

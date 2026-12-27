@@ -33,7 +33,10 @@ settings.register_profile('nightly', max_examples=5000, deadline=None, print_blo
 settings.register_profile('dev', max_examples=20, deadline=None)
 settings.load_profile(PROFILE if PROFILE in ('ci', 'nightly', 'dev') else 'ci')
 
-FIXTURE = Path(__file__).resolve().parents[3] / 'frontend' / 'tests' / 'fixtures' / 'adaptive-differential.json'
+# mutmut runs a copy of this file one folder deeper, so look for the repository root.
+HERE = Path(__file__).resolve()
+FIXTURE = (next((folder for folder in HERE.parents if (folder / 'frontend' / 'tests').is_dir()), HERE.parent)
+           / 'frontend' / 'tests' / 'fixtures' / 'adaptive-differential.json')
 
 success = st.tuples(st.just('ok'), st.integers(1, 64 * MIB), st.floats(0.0, 120.0))
 failure = st.tuples(st.sampled_from(['fail', 'timeout']), st.just(0), st.just(0.0))
